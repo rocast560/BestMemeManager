@@ -51,6 +51,27 @@ def focus_window(hwnd: int) -> bool:
     return bool(IS_WIN and hwnd and user32.IsWindow(hwnd) and user32.SetForegroundWindow(hwnd))
 
 
+def style_title_bar(hwnd: int, caption_hex: str, text_hex: str, border_hex: str | None = None) -> None:
+    """dark title bar in the page colour (windows 11; older windows just keeps its own)."""
+    if not (IS_WIN and hwnd):
+        return
+    def colorref(h: str) -> int:
+        h = h.lstrip("#")
+        return int(h[4:6], 16) << 16 | int(h[2:4], 16) << 8 | int(h[0:2], 16)
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+    except OSError:
+        return
+    def put(attr: int, value: int) -> None:
+        v = ctypes.c_int(value)
+        dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), wintypes.DWORD(attr), ctypes.byref(v), ctypes.sizeof(v))
+    put(20, 1)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+    put(35, colorref(caption_hex))  # DWMWA_CAPTION_COLOR
+    put(36, colorref(text_hex))  # DWMWA_TEXT_COLOR
+    if border_hex:
+        put(34, colorref(border_hex))  # DWMWA_BORDER_COLOR
+
+
 def send_ctrl_v() -> None:
     if not IS_WIN:
         return

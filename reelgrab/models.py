@@ -13,6 +13,17 @@ class VideoVariant:
 
 
 @dataclass
+class ImageItem:
+    url: str
+    width: int | None = None
+    height: int | None = None
+
+    @property
+    def pixels(self) -> int:
+        return (self.width or 0) * (self.height or 0)
+
+
+@dataclass
 class VideoItem:
     variants: list[VideoVariant] = field(default_factory=list)  # progressive mp4s (video+audio muxed)
     dash_manifest: str | None = None  # separate video/audio tracks, sometimes higher res
@@ -31,6 +42,7 @@ class Media:
     username: str | None = None
     caption: str | None = None
     videos: list[VideoItem] = field(default_factory=list)
+    images: list[ImageItem] = field(default_factory=list)  # photo posts (or photo slides of a carousel)
     source: str = ""  # which strategy produced this
 
     def to_dict(self) -> dict:

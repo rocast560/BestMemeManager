@@ -4,24 +4,26 @@
 
 You need Python 3.10+ and ffmpeg (`winget install Gyan.FFmpeg`). Double-click `start-archive.bat`. The first run makes a `.venv`, installs PySide6, and puts a "BestMemeManager" shortcut on your Desktop and in the Start menu. Use the shortcut after that.
 
-To have it start with Windows, open settings (the gear) and tick "Launch at Windows startup". It starts hidden in the tray at login.
+To have it start with Windows, open Settings (bottom of the sidebar) and tick "Launch at Windows startup". It starts hidden in the tray at login.
 
 The app uses the `downloads/` folder, the same one the Docker downloader saves into, so anything you grab from the web page shows up in the app's Inbox.
 
 ## The main window
 
-There's a folder tree on the left (Favorites, Recent and Inbox are pinned at the top) and a grid of thumbnails that play when you hover over them. Paste a link in the top box and the clip downloads into Inbox. You can also drag mp4s in from Explorer. Drag clips onto a folder to move them, and right-click the tree to make, rename or delete folders.
+The sidebar has the library views at the top (Latest, Favorites, Recently sent, Inbox) and your folders under them, each with a count. The grid shows thumbnails that play when you hover over them. Paste an Instagram or TikTok link in the top box and it downloads into Inbox. Photo posts work too: a single photo saves as a .jpg, and a carousel saves every video and photo in it. You can also drag mp4, jpg, png, webp and gif files in from Explorer. Drag memes onto a folder to move them; use the + next to Folders, or right-click a folder, to make, rename or delete folders.
+
+Latest shows everything, newest first, so whatever you just downloaded or dropped in is the first tile. Folders sort newest first too; switch to "A to Z" at the top right of the grid if you'd rather sort by name.
 
 ## Getting a clip into Discord
 
 - Select it and press Ctrl+C, then Ctrl+V in Discord. The app puts the file itself on the clipboard, same as copying it in Explorer.
 - Drag the tile straight into Discord. Dropping it on your desktop makes a copy, and the archive keeps its file.
 - Press Ctrl+Shift+M from anywhere. A search box pops up, you type a few letters, press Enter, and the clip gets pasted into whatever window you were in. Shift+Enter copies without pasting.
-- Left-click the tray icon (by the clock and wifi) for a smaller panel with search, Favorites / Recent / Folder tabs, and a link box. Click a clip to copy it. Right-click it to favorite, tag, move or delete it. Double-clicking the tray icon opens the full window.
+- Left-click the tray icon (by the clock and wifi) for a smaller panel with search, Latest / Favorites / Sent / Folder tabs, and a link box. Click a clip to copy it. Right-click it to favorite, tag, move or delete it. Double-clicking the tray icon opens the full window.
 
 Closing the main window doesn't quit the app, so the hotkey and tray panel keep working. Quit from the tray menu.
 
-Every clip gets converted to H.264 video with AAC audio so it plays on phones (Instagram's VP9 and TikTok's H.265 don't play on iPhones). Discord caps free uploads at 10 MB, so anything bigger gets a shrunk copy, and that copy is what Discord receives. Your original stays as it was, and the copy keeps the clip's name.
+Every clip gets converted to H.264 video with AAC audio so it plays on phones (Instagram's VP9 and TikTok's H.265 don't play on iPhones). Discord caps free uploads at 10 MB, so anything bigger gets a shrunk copy, and that copy is what Discord receives. Your original stays as it was, and the copy keeps the clip's name. Pictures are never converted or shrunk; they go to Discord as they are.
 
 ## Keys
 
@@ -33,14 +35,15 @@ Every clip gets converted to H.264 video with AAC audio so it plays on phones (I
 | F2 | rename |
 | Del | move to trash |
 | Ctrl+Z | undo the last move, rename or delete |
-| Enter | open in your video player |
+| Enter | open in your video player (or photo viewer) |
 | Ctrl+F | search |
+| Ctrl+L | jump to the link box |
 
 ## Where things are kept
 
 Deleted clips go to `downloads/.reelgrab/trash`, and Ctrl+Z brings them back with their tags. Tags and favorites live in a small SQLite file in `downloads/.reelgrab/`, next to the thumbnails and the shrunk copies. If you rename or move clips in Explorer while the app is running, it notices within a couple of seconds and keeps their tags.
 
-Settings (the gear): the hotkey, the size limit (raise it if you have Nitro), whether Enter in the picker pastes or only copies, the archive folder, launch at startup, and a button to recreate the shortcuts. They're saved in `%APPDATA%\reelgrab\settings.json`, and `REELGRAB_ARCHIVE_DIR` overrides the folder.
+Settings (bottom of the sidebar): the hotkey, the size limit (raise it if you have Nitro), whether Enter in the picker pastes or only copies, the archive folder, launch at startup, and a button to recreate the shortcuts. They're saved in `%APPDATA%\reelgrab\settings.json`, and `REELGRAB_ARCHIVE_DIR` overrides the folder.
 
 ## Checking it by hand
 

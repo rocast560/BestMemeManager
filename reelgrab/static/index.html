@@ -73,6 +73,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
+let dlLabel = 'Download MP4';
 const quality = () => document.querySelector('input[name=q]:checked').value;
 
 $('f').addEventListener('submit', async e => {
@@ -86,13 +87,23 @@ $('f').addEventListener('submit', async e => {
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || r.statusText);
 
-    const v = j.videos[0], p = j.plans[0];
+    const v = j.videos[0], p = j.plans[0], img = (j.images || [])[0];
+    const photos = !!img;
     $('user').textContent = j.username ? '@' + j.username : j.shortcode;
     $('cap').textContent = j.caption || '';
-    const res = p.height ? `${p.width}×${p.height}` : 'unknown res';
-    const extra = j.videos.length > 1 ? ` · ${j.videos.length} videos (zip)` : '';
-    $('tags').textContent = `${res} · ${p.mode}${v.duration ? ' · ' + v.duration.toFixed(1) + 's' : ''}${extra} · via ${j.source}`;
-    $('thumb').src = v.thumbnail ? '/api/thumb?u=' + encodeURIComponent(v.thumbnail) : '';
+    if (v) {
+      const res = p.height ? `${p.width}×${p.height}` : 'unknown res';
+      const extra = j.videos.length > 1 ? ` · ${j.videos.length} videos (zip)` : '';
+      $('tags').textContent = `${res} · ${p.mode}${v.duration ? ' · ' + v.duration.toFixed(1) + 's' : ''}${extra} · via ${j.source}`;
+    } else {
+      const res = img.height ? `${img.width}×${img.height}` : 'unknown res';
+      const n = j.images.length;
+      $('tags').textContent = `${res} · ${n > 1 ? n + ' items (zip)' : 'photo'} · via ${j.source}`;
+    }
+    const thumb = v ? v.thumbnail : img.url;
+    $('thumb').src = thumb ? '/api/thumb?u=' + encodeURIComponent(thumb) : '';
+    dlLabel = photos ? 'Download' : 'Download MP4';
+    $('dl').textContent = dlLabel;
     $('dl').href = '/api/download?' + q;
     $('card').classList.add('show');
   } catch (err) {
@@ -104,7 +115,7 @@ $('f').addEventListener('submit', async e => {
 
 $('dl').addEventListener('click', () => {
   $('dl').textContent = 'Downloading…';
-  setTimeout(() => $('dl').textContent = 'Download MP4', 4000);
+  setTimeout(() => $('dl').textContent = dlLabel, 4000);
 });
 </script>
 </body>

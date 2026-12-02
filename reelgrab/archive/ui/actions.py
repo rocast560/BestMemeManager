@@ -98,15 +98,18 @@ class ClipActions(QObject):
     # ---------- menu ----------
 
     def menu(self, rels: list[str], parent) -> QMenu:
+        from . import theme
         m = QMenu(parent)
-        m.addAction("Copy for Discord", lambda: self.copy(rels))
+        m.addAction(theme.icon("copy"), "Copy for Discord", lambda: self.copy(rels))
         s = self.ctx.store
         fav = all((s.get(r) and s.get(r).favorite) for r in rels)
-        m.addAction("Unfavorite" if fav else "★ Favorite", lambda: self.toggle_favorite(rels))
-        m.addAction("Tags…", lambda: self.edit_tags(rels, parent))
-        move = m.addMenu("Move to")
+        m.addAction(theme.icon("star"), "Unfavorite" if fav else "Favorite", lambda: self.toggle_favorite(rels))
+        m.addAction(theme.icon("tag"), "Tags…", lambda: self.edit_tags(rels, parent))
+        move = m.addMenu(theme.icon("folder"), "Move to")
         for rel in [ArchivePaths.INBOX] + [f for f in self.ctx.library.folders() if f != ArchivePaths.INBOX]:
-            move.addAction(rel, lambda r=rel: self.move(rels, r))
+            label = "Inbox" if rel == ArchivePaths.INBOX else "    " * rel.count("/") + rel.rpartition("/")[2]
+            move.addAction(theme.icon("inbox" if rel == ArchivePaths.INBOX else "folder"), label,
+                           lambda r=rel: self.move(rels, r))
         m.addSeparator()
-        m.addAction("Delete", lambda: self.trash(rels))
+        m.addAction(theme.icon("trash", theme.RED), "Delete", lambda: self.trash(rels))
         return m

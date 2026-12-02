@@ -15,13 +15,13 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS clips(
   rel_path TEXT PRIMARY KEY, size INTEGER, mtime REAL, duration REAL,
   width INTEGER, height INTEGER, vcodec TEXT, favorite INTEGER DEFAULT 0,
-  send_count INTEGER DEFAULT 0, last_sent REAL);
+  send_count INTEGER DEFAULT 0, last_sent REAL, added REAL);
 CREATE TABLE IF NOT EXISTS tags(
   rel_path TEXT REFERENCES clips(rel_path) ON UPDATE CASCADE ON DELETE CASCADE,
   tag TEXT, PRIMARY KEY(rel_path, tag));
 """
 HIDDEN = ".reelgrab/"  # trashed clips keep their row here so undo restores tags
-_COLS = "rel_path, size, mtime, duration, width, height, vcodec, favorite, send_count, last_sent"
+_COLS = "rel_path, size, mtime, duration, width, height, vcodec, favorite, send_count, last_sent, added"
 
 
 @dataclass
@@ -37,6 +37,7 @@ class Clip:
     send_count: int = 0
     last_sent: float | None = None
     tags: list[str] = field(default_factory=list)
+    added: float | None = None  # when the file first showed up (or was last replaced); None on old rows
 
     @property
     def folder(self) -> str:
@@ -45,6 +46,10 @@ class Clip:
     @property
     def name(self) -> str:
         return self.rel_path.rpartition("/")[2]
+
+
+def added_at(c: Clip) -> float:
+    return c.added if c.added is not None else c.mtime
 
 
 def _basename(rel: str) -> str:
@@ -67,6 +72,10 @@ class Store:
         try:
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.executescript(SCHEMA)
+            cols = [r[1] for r in self.db.execute("PRAGMA table_info(clips)")]
+            if "added" not in cols:  # databases from before the added column
+                self.db.execute("ALTER TABLE clips ADD COLUMN added REAL")
+                self.db.commit()
         except sqlite3.DatabaseError:
             self.db.close()
             raise
@@ -81,7 +90,7 @@ class Store:
             tags: dict[str, list[str]] = {}
             for rel, tag in self.db.execute("SELECT rel_path, tag FROM tags ORDER BY tag"):
                 tags.setdefault(rel, []).append(tag)
-        return [Clip(*r[:7], bool(r[7]), r[8], r[9], tags.get(r[0], [])) for r in rows]
+        return [Clip(*r[:7], bool(r[7]), r[8], r[9], tags.get(r[0], []), added=r[10]) for r in rows]
 
     def get(self, rel: str) -> Clip | None:
         found = self._clips("AND rel_path = ?", (rel,))
@@ -96,6 +105,20 @@ class Store:
     def recent(self, limit: int = 50) -> list[Clip]:
         return self._clips("AND last_sent IS NOT NULL", order="last_sent DESC")[:limit]
 
+    def latest(self, limit: int | None = None) -> list[Clip]:
+        clips = self._clips(order="COALESCE(added, mtime) DESC, mtime DESC, rel_path")
+        return clips[:limit] if limit is not None else clips
+
+    def added_times(self) -> dict[str, float]:
+        with self._lock:
+            rows = self.db.execute("SELECT rel_path, COALESCE(added, mtime) FROM clips WHERE rel_path NOT LIKE ?",
+                                   (HIDDEN + "%",)).fetchall()
+        return dict(rows)
+
+    def added_time(self, rel: str) -> float | None:
+        c = self.get(rel)
+        return added_at(c) if c else None
+
     def search(self, query: str) -> list[Clip]:
         tokens = query.lower().split()
         clips = self._clips(order="send_count DESC, COALESCE(last_sent, 0) DESC, rel_path")
@@ -107,6 +130,7 @@ class Store:
 
     def sync(self, files: dict[str, tuple[int, float]]) -> tuple[list[str], list[str]]:
         """returns (new or changed rels, removed rels)."""
+        now = time.time()
         with self._lock, self.db:
             known = {r: (s, m) for r, s, m in self.db.execute(
                 "SELECT rel_path, size, mtime FROM clips WHERE rel_path NOT LIKE ?", (HIDDEN + "%",))}
@@ -129,11 +153,12 @@ class Store:
                     self.db.execute("DELETE FROM clips WHERE rel_path = ?", (old,))
                     removed.append(old)
             for rel in new:
-                self.db.execute("INSERT INTO clips(rel_path, size, mtime) VALUES (?, ?, ?)", (rel, *files[rel]))
+                self.db.execute("INSERT INTO clips(rel_path, size, mtime, added) VALUES (?, ?, ?, ?)",
+                                (rel, *files[rel], now))
             changed = [r for r in files if r in known and tuple(files[r]) != tuple(known[r])]
             for rel in changed:
                 self.db.execute("UPDATE clips SET size = ?, mtime = ?, duration = NULL, width = NULL, "
-                                "height = NULL, vcodec = NULL WHERE rel_path = ?", (*files[rel], rel))
+                                "height = NULL, vcodec = NULL, added = ? WHERE rel_path = ?", (*files[rel], now, rel))
         return sorted(new + changed), sorted(removed)
 
     def rename_prefix(self, old: str, new: str) -> None:

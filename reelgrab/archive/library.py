@@ -15,12 +15,33 @@ from .paths import ArchivePaths
 from .store import Store
 
 BAD_CHARS = set('/\\:*?"<>|')
+VIDEO_EXTS = (".mp4",)
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+MEDIA_EXTS = VIDEO_EXTS + IMAGE_EXTS
 VIDEO_EXT = ".mp4"
+
+
+def media_ext(name: str) -> str:
+    """the lowercase media extension incl. the dot, or "" if the name has none."""
+    n = name.lower()
+    return next((e for e in MEDIA_EXTS if n.endswith(e)), "")
+
+
+def is_image(name_or_rel: str) -> bool:
+    return name_or_rel.lower().endswith(IMAGE_EXTS)
+
+
+def display_name(name_or_rel: str) -> str:
+    """basename without its media extension."""
+    base = name_or_rel.rpartition("/")[2]
+    ext = media_ext(base)
+    return base[:-len(ext)] if ext else base
 
 
 def is_clip_name(name: str) -> bool:
     n = name.lower()
-    return n.endswith(VIDEO_EXT) and not n.endswith(".part.mp4") and not n.endswith(".tmp.mp4")
+    ext = media_ext(n)
+    return bool(ext) and not n.endswith((".part" + ext, ".tmp" + ext))
 
 
 def unique_path(dest: Path) -> Path:
@@ -90,7 +111,7 @@ class Library:
             out += [self.paths.rel(here / d) for d in dirnames]
         return sorted(out, key=str.lower)
 
-    def clips_in(self, folder: str) -> list[str]:
+    def clips_in(self, folder: str, order: str = "name") -> list[str]:
         def direct(d: Path) -> list[str]:
             if not d.is_dir():
                 return []
@@ -99,6 +120,18 @@ class Library:
         out = direct(self.paths.abs(folder))
         if folder == ArchivePaths.INBOX:  # docker web ui saves loose files in the root
             out += direct(self.paths.root)
+        if order == "new":
+            added = self.store.added_times()
+
+            def key(rel: str):
+                t = added.get(rel)
+                if t is None:
+                    try:
+                        t = self.paths.abs(rel).stat().st_mtime
+                    except OSError:
+                        t = 0.0
+                return (-t, rel.lower())
+            out.sort(key=key)
         return out
 
     # ---------- writes ----------
@@ -128,8 +161,10 @@ class Library:
     def rename(self, rel: str, new_name: str) -> str:
         src = self.paths.abs(rel)
         name = _check_name(new_name)
-        if src.is_file() and not name.lower().endswith(VIDEO_EXT):
-            name += VIDEO_EXT
+        if src.is_file():
+            own = media_ext(src.name) or VIDEO_EXT
+            if not name.lower().endswith(own):
+                name += own
         if name == src.name:
             return rel
         dst = self.paths.rel(unique_path(src.with_name(name)))

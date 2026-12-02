@@ -18,6 +18,7 @@ class Settings:
     auto_paste: bool = True
     archive_dir: str | None = None
     flyout_folder: str | None = None  # last folder picked in the tray window
+    sort: str = "new"  # folder views: "new" (newest added first) or "name"
 
     @property
     def limit_bytes(self) -> int:

@@ -2,31 +2,19 @@
 
 import time
 
-from PySide6.QtCore import QEvent, QRect, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabBar,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QTabBar,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from .. import win32
 from ..paths import ArchivePaths
+from . import theme
 from .grid import ClipGrid
+from .icons import app_icon
 
 W, H = 380, 560
-TABS = [("favorites", "★ Favorites"), ("recent", "🕘 Recent"), ("folder", "📁 Folder")]
-
-STYLE = """
-QWidget#flyout { background: #17171b; border: 1px solid #3b3552; border-radius: 10px; }
-QWidget { color: #e6e6e6; }
-QLineEdit { background: #222228; border: 1px solid #333; border-radius: 6px; padding: 6px 8px; }
-QLineEdit:focus { border-color: #8b5cf6; }
-QComboBox { background: #222228; border: 1px solid #333; border-radius: 6px; padding: 4px 8px; }
-QTabBar::tab { background: transparent; color: #aaa; padding: 6px 10px; border: none; }
-QTabBar::tab:selected { color: white; border-bottom: 2px solid #8b5cf6; }
-QListView { background: transparent; border: none; }
-QPushButton { background: #2a2a30; border: 1px solid #3a3a42; border-radius: 6px; padding: 5px 10px; }
-QPushButton:hover { background: #34343c; }
-QLabel#status { color: #a1a1aa; font-size: 11px; }
-"""
+TABS = [("latest", "Latest"), ("favorites", "Favorites"), ("recent", "Sent"), ("folder", "Folder")]
 
 
 def place(anchor: QRect | None, g: QRect) -> QRect:
@@ -48,18 +36,37 @@ class Flyout(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.ctx = ctx
         self.setObjectName("flyout")
-        self.setAttribute(Qt.WA_StyledBackground)
-        self.setStyleSheet(STYLE)
+        self.setAttribute(Qt.WA_TranslucentBackground)  # the panel inside draws the rounded card
         self.setFixedSize(W, H)
         self._hidden_at = 0.0
 
-        self.link = QLineEdit(placeholderText="Paste an Instagram or TikTok link…")
+        panel = QFrame(objectName="panel")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(panel)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(2, 0, 0, 0)
+        head.setSpacing(8)
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(QSize(20, 20), self.devicePixelRatioF()))
+        head.addWidget(logo)
+        head.addWidget(QLabel("BestMemeManager", objectName="brand"), 1)
+        full = QToolButton(objectName="ghost", toolTip="Open the full window")
+        full.setIcon(theme.icon("open"))
+        full.clicked.connect(self._open_full)
+        head.addWidget(full)
+
+        self.link = QLineEdit(placeholderText="Paste an Instagram or TikTok link")
+        self.link.addAction(theme.icon("link", theme.MUTED), QLineEdit.LeadingPosition)
         self.link.returnPressed.connect(self._download)
-        self.status = QLabel("Click a clip to copy it, or drag it into Discord", objectName="status")
-        self.search = QLineEdit(placeholderText="🔍  Search")
+        self.search = QLineEdit(placeholderText="Search memes")
+        self.search.addAction(theme.icon("search", theme.MUTED), QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _: self.refresh())
         self.tabs = QTabBar()
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
         for _, label in TABS:
             self.tabs.addTab(label)
         self.tabs.currentChanged.connect(lambda _: self._tab_changed())
@@ -70,30 +77,29 @@ class Flyout(QWidget):
         self.grid.model().warn.connect(self.show_status)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._menu)
-        full = QPushButton("Open full window", clicked=self._open_full)
+        self.status = QLabel("Click a meme to copy it, or drag it into Discord", objectName="status")
+        self.status.setWordWrap(True)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(6)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(12, 12, 12, 10)
+        lay.setSpacing(8)
+        lay.addLayout(head)
         lay.addWidget(self.link)
-        lay.addWidget(self.status)
         lay.addWidget(self.search)
         lay.addWidget(self.tabs)
         lay.addWidget(self.folder_box)
         lay.addWidget(self.grid, 1)
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        foot.addWidget(full)
-        lay.addLayout(foot)
+        lay.addWidget(self.status)
 
         undo = QAction(self, shortcut=QKeySequence("Ctrl+Z"), triggered=lambda: self.ctx.actions.undo())
         self.addAction(undo)
         esc = QAction(self, shortcut=QKeySequence("Esc"), triggered=self.hide)
         self.addAction(esc)
 
-        ctx.jobs.download_started.connect(lambda _id, url: self.show_status("⏳ Downloading…"))
+        ctx.jobs.download_started.connect(lambda _id, url: self.show_status("Downloading…"))
         ctx.jobs.download_done.connect(self._dl_done)
-        ctx.jobs.download_failed.connect(lambda _id, msg, _retry: self.show_status("❌ " + msg.strip().splitlines()[0][:120]))
+        ctx.jobs.download_failed.connect(lambda _id, msg, _retry: self.show_status(msg.strip().splitlines()[0][:160]
+                                                                                  if msg.strip() else "Download failed"))
         ctx.jobs.clip_processed.connect(self.grid.model().refresh_rel)
 
         self.reload_folders()
@@ -113,8 +119,8 @@ class Flyout(QWidget):
         self.folder_box.blockSignals(True)
         self.folder_box.clear()
         for rel in [ArchivePaths.INBOX] + [f for f in self.ctx.library.folders() if f != ArchivePaths.INBOX]:
-            label = "📥  Inbox" if rel == ArchivePaths.INBOX else "    " * rel.count("/") + "📁  " + rel.rpartition("/")[2]
-            self.folder_box.addItem(label, rel)
+            label = "Inbox" if rel == ArchivePaths.INBOX else "    " * rel.count("/") + rel.rpartition("/")[2]
+            self.folder_box.addItem(theme.icon("inbox" if rel == ArchivePaths.INBOX else "folder"), label, rel)
         i = self.folder_box.findData(want)
         self.folder_box.setCurrentIndex(i if i >= 0 else 0)
         self.folder_box.blockSignals(False)
@@ -125,13 +131,22 @@ class Flyout(QWidget):
         tab = self.current_tab()
         if text:
             rels = [c.rel_path for c in s.search(text)]
+            self.grid.empty_text = ("No matches", "Try another name or tag.")
+        elif tab == "latest":
+            rels = [c.rel_path for c in s.latest()]
+            self.grid.empty_text = ("Nothing here yet", "Paste a link above to grab your first meme.")
         elif tab == "favorites":
             rels = [c.rel_path for c in s.favorites()]
+            self.grid.empty_text = ("No favorites yet", "Right-click a meme and pick Favorite.")
         elif tab == "recent":
             rels = [c.rel_path for c in s.recent()]
+            self.grid.empty_text = ("Nothing sent yet", "Click a meme to copy it for Discord.")
         else:
-            rels = self.ctx.library.clips_in(self.folder_box.currentData() or ArchivePaths.INBOX)
+            order = self.ctx.settings.sort if self.ctx.settings.sort in ("new", "name") else "new"
+            rels = self.ctx.library.clips_in(self.folder_box.currentData() or ArchivePaths.INBOX, order=order)
+            self.grid.empty_text = ("This folder is empty", "")
         self.grid.model().set_rels(rels)
+        self.grid.viewport().update()
 
     def files_changed(self) -> None:
         self.reload_folders()
@@ -177,7 +192,7 @@ class Flyout(QWidget):
             self.ctx.jobs.download(url)
 
     def _dl_done(self, _id: str, rels: list) -> None:
-        self.show_status(f"✅ Saved {len(rels)} clip(s) to Inbox")
+        self.show_status(f"Saved {len(rels)} to Inbox. It's first under Latest.")
         self.files_changed()
 
     def _open_full(self) -> None:

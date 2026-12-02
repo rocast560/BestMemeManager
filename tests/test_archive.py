@@ -502,3 +502,110 @@ def test_flyout_placement_fits_short_screens():
     assert g.contains(r) and r.height() <= 472
     r = place(None, QRect(0, 0, 1920, 1040))
     assert r.height() == 560 and QRect(0, 0, 1920, 1040).contains(r)
+
+
+# ---------- photos, added time, newest first ----------
+
+def test_is_clip_name_images_and_temp_files():
+    from reelgrab.archive.library import is_clip_name
+    for ok in ("a.mp4", "a.JPG", "a.jpeg", "a.png", "a.webp", "a.gif"):
+        assert is_clip_name(ok), ok
+    for bad in ("b.part.mp4", "x.part.jpg", "a.mp4.1f2e.tmp.mp4", "y.tmp.png", "notes.txt", "a.mp4.part"):
+        assert not is_clip_name(bad), bad
+
+
+def test_display_name_and_helpers():
+    from reelgrab.archive.library import display_name, is_image, media_ext
+    assert display_name("memes/funny.JPG") == "funny" and display_name("a/b.mp4") == "b"
+    assert display_name("readme.txt") == "readme.txt"
+    assert is_image("a/b.PNG") and not is_image("b.mp4")
+    assert media_ext("x.WebP") == ".webp" and media_ext("x.txt") == ""
+
+
+def test_rename_keeps_own_extension(lib, ap):
+    _touch(ap, "_inbox/a.jpg"); _touch(ap, "_inbox/b.jpg"); _touch(ap, "_inbox/c.mp4")
+    assert lib.rename("_inbox/a.jpg", "funny") == "_inbox/funny.jpg"
+    assert lib.rename("_inbox/b.jpg", "other.jpg") == "_inbox/other.jpg"
+    assert lib.rename("_inbox/c.mp4", "clip") == "_inbox/clip.mp4"
+
+
+def test_clips_in_new_orders_by_added_not_mtime(ap):
+    import os
+    import time
+    from reelgrab.archive.library import Library
+    s = Store(ap.db)
+    lib = Library(ap, s)
+    _touch(ap, "_inbox/old.mp4"); _touch(ap, "_inbox/zzz.jpg")
+    os.utime(ap.abs("_inbox/old.mp4"), (1000, 1000))
+    lib.scan()
+    time.sleep(0.02)
+    _touch(ap, "_inbox/fresh.mp4")
+    os.utime(ap.abs("_inbox/fresh.mp4"), (500, 500))  # copy2-style: old mtime, but just added
+    lib.scan()
+    assert lib.clips_in("_inbox", "new")[0] == "_inbox/fresh.mp4"
+    assert lib.clips_in("_inbox") == ["_inbox/fresh.mp4", "_inbox/old.mp4", "_inbox/zzz.jpg"]
+
+
+def test_clips_in_new_unknown_files_sort_by_mtime(ap):
+    import os
+    from reelgrab.archive.library import Library
+    lib = Library(ap, Store(ap.db))
+    _touch(ap, "_inbox/a.mp4"); _touch(ap, "_inbox/b.mp4")
+    os.utime(ap.abs("_inbox/a.mp4"), (5000, 5000)); os.utime(ap.abs("_inbox/b.mp4"), (9000, 9000))
+    assert lib.clips_in("_inbox", "new") == ["_inbox/b.mp4", "_inbox/a.mp4"]
+
+
+def test_store_added_set_on_insert_kept_on_move_reset_on_change(ap):
+    import time
+    s = Store(ap.db)
+    s.sync({"_inbox/cat.mp4": (100, 1.0)})
+    t0 = s.get("_inbox/cat.mp4").added
+    assert t0 is not None and t0 > 1e9
+    time.sleep(0.02)
+    s.sync({"memes/cat.mp4": (100, 1.0)})  # move
+    assert s.get("memes/cat.mp4").added == t0
+    s.sync({"memes/cat.mp4": (150, 2.0)})  # same reel downloaded again over it
+    assert s.get("memes/cat.mp4").added > t0
+
+
+def test_store_migrates_db_without_added_column(ap):
+    import sqlite3
+    ap.db.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(ap.db)
+    db.executescript("""
+    CREATE TABLE clips(rel_path TEXT PRIMARY KEY, size INTEGER, mtime REAL, duration REAL,
+      width INTEGER, height INTEGER, vcodec TEXT, favorite INTEGER DEFAULT 0,
+      send_count INTEGER DEFAULT 0, last_sent REAL);
+    CREATE TABLE tags(rel_path TEXT REFERENCES clips(rel_path) ON UPDATE CASCADE ON DELETE CASCADE,
+      tag TEXT, PRIMARY KEY(rel_path, tag));
+    INSERT INTO clips(rel_path, size, mtime) VALUES ('old.mp4', 5, 123.0);""")
+    db.commit(); db.close()
+    s = Store(ap.db)
+    assert "added" in [r[1] for r in s.db.execute("PRAGMA table_info(clips)")]
+    c = s.get("old.mp4")
+    assert c.added is None and c.mtime == 123.0
+    from reelgrab.archive.store import added_at
+    assert added_at(c) == 123.0 and s.added_times() == {"old.mp4": 123.0}
+    Store(ap.db)  # reopening a migrated db is fine
+
+
+def test_store_latest_order(ap):
+    s = Store(ap.db)
+    s.sync({"a.mp4": (1, 10.0), "b.mp4": (2, 20.0)})
+    s.db.execute("UPDATE clips SET added = NULL WHERE rel_path = 'a.mp4'")  # old row: mtime 10
+    s.db.execute("UPDATE clips SET added = 5.0 WHERE rel_path = 'b.mp4'")
+    s.db.commit()
+    s.sync({"a.mp4": (1, 10.0), "b.mp4": (2, 20.0), "c.mp4": (3, 1.0)})  # c is added now
+    assert [c.rel_path for c in s.latest()] == ["c.mp4", "a.mp4", "b.mp4"]
+    assert [c.rel_path for c in s.latest(1)] == ["c.mp4"]
+
+
+def test_oversized_image_is_never_shrunk(ap):
+    from reelgrab.archive.library import Library
+    from reelgrab.archive.sending import Sender
+    s = Store(ap.db)
+    _touch(ap, "a/big.jpg", b"x" * 5000)
+    Library(ap, s).scan()
+    snd = Sender(ap, s, limit_bytes=1000)
+    assert not snd.needs_shrink("a/big.jpg")
+    assert snd.send_path("a/big.jpg") == (ap.abs("a/big.jpg"), None)

@@ -13,6 +13,9 @@ from ..downloader import ffmpeg_path, ffprobe_path
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+
 def available() -> bool:
     return bool(ffmpeg_path() and ffprobe_path())
 
@@ -51,10 +54,11 @@ def thumbnail(src: Path, dest: Path, width: int = 320) -> None:
     tmp = dest.with_name(dest.stem + ".part.jpg")
     base = [ffmpeg_path(), "-y", "-loglevel", "error"]
     tail = ["-i", src, "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", tmp]
-    try:
-        _run(base + ["-ss", "1"] + tail)
-    except subprocess.CalledProcessError:
-        pass
+    if Path(src).suffix.lower() not in IMAGE_SUFFIXES:  # a still has no 1s mark to seek to
+        try:
+            _run(base + ["-ss", "1"] + tail)
+        except subprocess.CalledProcessError:
+            pass
     if not tmp.exists() or tmp.stat().st_size == 0:  # clip shorter than 1s: seek lands past the end
         _run(base + tail)
     os.replace(tmp, dest)

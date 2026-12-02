@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from urllib.parse import urlparse
 
 from .client import BASE, IGClient
-from .models import Media, VideoItem, VideoVariant
+from .models import ImageItem, Media, VideoItem, VideoVariant
 from .shortcode import parse_url, shortcode_to_pk
 
 POLARIS_DOC_ID = os.environ.get("REELGRAB_POLARIS_DOC_ID", "27130156389949648")
@@ -69,13 +69,48 @@ def _has_video(node: dict) -> bool:
     return bool(node.get("video_versions")) or isinstance(node.get("video_url"), str)
 
 
+def _is_photo(node: dict) -> bool:
+    """photo nodes only. a video node (reel, clip) is never a photo, even when it has no video urls."""
+    if _has_video(node) or node.get("media_type") == 2 or node.get("is_video") is True:
+        return False
+    if node.get("product_type") == "clips":
+        return False
+    typename = str(node.get("__typename") or "")
+    if typename.endswith("VideoMedia") or typename in ("GraphVideo", "XDTGraphVideo"):
+        return False
+    return (node.get("media_type") == 1 or node.get("is_video") is False
+            or typename in ("GraphImage", "XDTGraphImage") or typename.endswith("ImageMedia"))
+
+
+def _image_from_node(node: dict) -> ImageItem | None:
+    """the best image url of a photo node, or None."""
+    if not _is_photo(node):
+        return None
+    cands = [c for c in (node.get("image_versions2") or {}).get("candidates") or []
+             if isinstance(c, dict) and c.get("url")]
+    if cands:
+        best = max(cands, key=lambda c: (c.get("width") or 0) * (c.get("height") or 0))
+        return ImageItem(best["url"], best.get("width"), best.get("height"))
+    res = [r for r in node.get("display_resources") or [] if isinstance(r, dict) and r.get("src")]
+    if res:
+        best = max(res, key=lambda r: (r.get("config_width") or 0) * (r.get("config_height") or 0))
+        return ImageItem(best["src"], best.get("config_width"), best.get("config_height"))
+    for key in ("display_url", "display_uri", "display_src", "thumbnail_src"):
+        if isinstance(node.get(key), str) and node[key]:
+            dims = node.get("dimensions") or {}
+            return ImageItem(node[key], node.get("original_width") or dims.get("width"),
+                             node.get("original_height") or dims.get("height"))
+    return None
+
+
 def _find_media_node(blob: Any, shortcode: str) -> dict | None:
     """find the post object: prefer one whose code matches, fall back to any node with video."""
     fallback = None
     for d in _walk(blob):
         code = d.get("code") or d.get("shortcode")
         is_post = code == shortcode or code == shortcode[:11]
-        if is_post and (_has_video(d) or d.get("carousel_media") or d.get("edge_sidecar_to_children")):
+        if is_post and (_has_video(d) or d.get("carousel_media") or d.get("edge_sidecar_to_children")
+                        or _image_from_node(d)):
             return d
         if fallback is None and _has_video(d):
             fallback = d
@@ -115,8 +150,13 @@ def normalize(node: dict, shortcode: str, source: str) -> Media:
     children = node.get("carousel_media") or [
         e.get("node", {}) for e in (node.get("edge_sidecar_to_children") or {}).get("edges", [])
     ]
-    items = [_item_from_node(c) for c in children] if children else [_item_from_node(node)]
-    items = [i for i in items if i]
+    videos: list[VideoItem] = []
+    images: list[ImageItem] = []
+    for child in children or [node]:
+        if v := _item_from_node(child):
+            videos.append(v)
+        elif img := _image_from_node(child):
+            images.append(img)
 
     user = node.get("user") or node.get("owner") or {}
     caption = (node.get("caption") or {}).get("text") if isinstance(node.get("caption"), dict) else None
@@ -128,7 +168,8 @@ def normalize(node: dict, shortcode: str, source: str) -> Media:
         shortcode=shortcode,
         username=user.get("username"),
         caption=caption,
-        videos=items,
+        videos=videos,
+        images=images,
         source=source,
     )
 
@@ -271,7 +312,7 @@ def extract(url: str, client: IGClient | None = None, verbose: bool = False) -> 
             node = fn(c, sc, pk, canonical)
             if node:
                 media = normalize(node, sc, name)
-                if media.videos:
+                if media.videos or media.images:
                     return media
                 errors.append(f"{name}: post found but it has no video")
             else:
@@ -290,4 +331,5 @@ def extract(url: str, client: IGClient | None = None, verbose: bool = False) -> 
     if not c.logged_in:
         hint += "\nif the reel is public, you're probably being rate-limited as a logged-out client. " \
                 "set IG_SESSIONID (or IG_COOKIES_FILE) and retry."
-    raise ExtractionError("all strategies failed:\n  " + "\n  ".join(errors) + hint)
+    first = "Instagram wouldn't give us this post (it may be private, removed, or rate-limiting logged-out downloads)."
+    raise ExtractionError(first + "\nall strategies failed:\n  " + "\n  ".join(errors) + hint)

@@ -1,34 +1,40 @@
-"""the main archive window: link box, search, folder tree, clip grid, downloads strip."""
+"""the main window, laid out like kerf: a rail card (library views and folders) beside a toolbar card
+(paste a link), a downloads card when something is downloading, and the content card (grid)."""
 
 import os
 import subprocess
+from collections import Counter
 
-from PySide6.QtCore import QItemSelectionModel, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QMainWindow, QMenu, QPushButton, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+                               QMenu, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
-from .. import media
+from .. import media, win32
+from ..library import display_name, is_image
+from . import theme
 from .grid import ClipGrid
 from .icons import app_icon
-from .tree import FAVORITES, INBOX, RECENT, FolderTree
+from .tree import FAVORITES, INBOX, LATEST, RECENT, VIRTUAL, FolderTree
 
-STYLE = """
-QMainWindow, QWidget { background: #151518; color: #e6e6e6; }
-QLineEdit { background: #1e1e22; border: 1px solid #333; border-radius: 6px; padding: 6px 8px; }
-QLineEdit:focus { border-color: #8b5cf6; }
-QPushButton { background: #2a2a30; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px 12px; }
-QPushButton:hover { background: #34343c; }
-QPushButton#primary { background: #7c3aed; border-color: #7c3aed; }
-QPushButton#primary:hover { background: #8b5cf6; }
-QTreeWidget, QListView, QListWidget { background: #151518; border: none; }
-QTreeWidget::item { padding: 4px 2px; }
-QTreeWidget::item:selected { background: #2d2640; color: white; }
-QLabel#banner { background: #7f1d1d; color: white; padding: 6px 10px; border-radius: 6px; }
-QStatusBar { color: #aaa; }
-QMenu { background: #1e1e22; border: 1px solid #333; }
-QMenu::item:selected { background: #2d2640; }
-"""
+EMPTY = {
+    LATEST: ("Nothing here yet", "Paste an Instagram or TikTok link above, or drop videos and pictures here."),
+    FAVORITES: ("No favorites yet", "Select a meme and press F to star it."),
+    RECENT: ("Nothing sent yet", "Copy a meme with Ctrl+C, or drag it into Discord."),
+    "search": ("No matches", "Try another name, tag or folder."),
+    "folder": ("This folder is empty", "Drop videos and pictures here, or drag memes onto it in the sidebar."),
+}
+IDLE_HINT = "Ctrl+C copies for Discord  ·  F favorite  ·  T tags  ·  F2 rename"
+
+
+def card(name: str = "card") -> QFrame:
+    f = QFrame(objectName=name)
+    f.setAttribute(Qt.WA_StyledBackground)
+    return f
+
+
+def plural(n: int, word: str = "meme") -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 class MainWindow(QMainWindow):
@@ -37,51 +43,149 @@ class MainWindow(QMainWindow):
         self.ctx = ctx
         self.setWindowTitle("BestMemeManager")
         self.setWindowIcon(app_icon())
-        self.resize(1180, 760)
-        self.setStyleSheet(STYLE)
+        self.resize(1240, 800)
+        self.setMinimumSize(860, 560)
 
-        # top bar
-        self.link = QLineEdit(placeholderText="Paste an Instagram reel link and press Enter…")
+        # ---- rail: brand, library + folders, settings ----
+        rail = card()
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(10, 12, 10, 10)
+        rl.setSpacing(4)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(6, 0, 0, 6)
+        brand.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(QSize(26, 26), self.devicePixelRatioF()))
+        brand.addWidget(logo)
+        brand.addWidget(QLabel("BestMemeManager", objectName="brand"), 1)
+        rl.addLayout(brand)
+        self.tree = FolderTree()
+        rl.addWidget(self.tree, 1)
+        rl.addWidget(card("divider"))
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, 4, 0, 0)
+        settings_btn = QPushButton(" Settings", objectName="ghost", clicked=lambda: ctx.open_settings())
+        settings_btn.setIcon(theme.icon("settings"))
+        foot.addWidget(settings_btn)
+        foot.addStretch(1)
+        self.hotkey_hint = QLabel(ctx.settings.hotkey, objectName="muted")
+        self.hotkey_hint.setToolTip("Press this anywhere to pick a meme and paste it")
+        foot.addWidget(self.hotkey_hint)
+        rl.addLayout(foot)
+
+        # ---- toolbar: paste a link ----
+        bar = card()
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(10, 10, 10, 10)
+        bl.setSpacing(8)
+        self.link = QLineEdit(objectName="hero", placeholderText="Paste an Instagram or TikTok link and press Enter")
+        self.link.addAction(theme.icon("link", theme.MUTED), QLineEdit.LeadingPosition)
         self.link.returnPressed.connect(self._download)
-        dl = QPushButton("Download", objectName="primary", clicked=self._download)
-        self.search = QLineEdit(placeholderText="🔍  Search name, tag or folder")
-        self.search.setClearButtonEnabled(True)
-        self._search_timer = QTimer(self, singleShot=True, interval=150, timeout=self.refresh_grid)
-        self.search.textChanged.connect(lambda _: self._search_timer.start())
-        gear = QPushButton("⚙", clicked=lambda: ctx.open_settings())
-        gear.setToolTip("Settings")
-        top = QHBoxLayout()
-        top.addWidget(self.link, 3)
-        top.addWidget(dl)
-        top.addSpacing(12)
-        top.addWidget(self.search, 2)
-        top.addWidget(gear)
+        dl = QPushButton(" Download", objectName="primary", clicked=self._download)
+        dl.setProperty("hero", True)
+        dl.setIcon(theme.icon("download", theme.WHITE))
+        bl.addWidget(self.link, 1)
+        bl.addWidget(dl)
 
-        self.banner = QLabel("ffmpeg not found – thumbnails, shrinking and mobile conversion are disabled. "
-                             "Install it (winget install Gyan.FFmpeg) and restart.", objectName="banner")
+        # ---- ffmpeg warning ----
+        self.banner = card("banner")
+        nl = QHBoxLayout(self.banner)
+        nl.setContentsMargins(12, 8, 12, 8)
+        warn = QLabel()
+        warn.setPixmap(theme.pixmap("alert", theme.AMBER, 16))
+        nl.addWidget(warn)
+        msg = QLabel("ffmpeg isn't installed, so thumbnails, shrinking and phone-friendly conversion are off. "
+                     "Install it (winget install Gyan.FFmpeg) and restart.")
+        msg.setWordWrap(True)
+        nl.addWidget(msg, 1)
         self.banner.setVisible(not media.available())
 
-        self.downloads = QListWidget()
-        self.downloads.setMaximumHeight(90)
-        self.downloads.hide()
-        self._dl_items: dict[str, QListWidgetItem] = {}
+        # ---- downloads in progress ----
+        self.dl_card = card()
+        self.downloads = QVBoxLayout(self.dl_card)  # one row per download, newest on top
+        self.downloads.setContentsMargins(10, 6, 8, 6)
+        self.downloads.setSpacing(0)
+        self.dl_card.hide()
+        self._dl_items: dict[str, QWidget] = {}
 
-        self.tree = FolderTree()
+        # ---- content: header, grid, status ----
+        content = card()
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        head = QHBoxLayout()
+        head.setContentsMargins(18, 12, 12, 8)
+        head.setSpacing(10)
+        self.title = QLabel(objectName="title")
+        self.title.setTextFormat(Qt.RichText)
+        self.count = QLabel(objectName="muted")
+        head.addWidget(self.title)
+        head.addWidget(self.count)
+        head.addStretch(1)
+        self.search = QLineEdit(placeholderText="Search name, tag or folder")
+        self.search.addAction(theme.icon("search", theme.MUTED), QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
+        self.search.setFixedWidth(260)
+        self._search_timer = QTimer(self, singleShot=True, interval=150, timeout=self.refresh_grid)
+        self.search.textChanged.connect(lambda _: self._search_timer.start())
+        head.addWidget(self.search)
+        self.sort_box = card("segbox")
+        sl = QHBoxLayout(self.sort_box)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
+        self._sort_group = QButtonGroup(self)
+        self.sort_buttons = {}
+        for key, label, tip in (("new", "Newest", "Newest added first"), ("name", "A to Z", "By name")):
+            b = QPushButton(label, objectName="seg", checkable=True, toolTip=tip)
+            b.setChecked(ctx.settings.sort == key or (key == "new" and ctx.settings.sort not in ("new", "name")))
+            b.clicked.connect(lambda _=False, k=key: self._set_sort(k))
+            self._sort_group.addButton(b)
+            self.sort_buttons[key] = b
+            sl.addWidget(b)
+        head.addWidget(self.sort_box)
+        cl.addLayout(head)
         self.grid = ClipGrid(ctx)
+        grid_wrap = QHBoxLayout()
+        grid_wrap.setContentsMargins(8, 0, 4, 0)
+        grid_wrap.addWidget(self.grid)
+        cl.addLayout(grid_wrap, 1)
+        status = QHBoxLayout()
+        status.setContentsMargins(18, 6, 14, 10)
+        self.status = QLabel("", objectName="status")
+        self.keys_hint = QLabel(IDLE_HINT, objectName="status")
+        status.addWidget(self.status, 1)
+        status.addWidget(self.keys_hint)
+        cl.addLayout(status)
+        self._status_timer = QTimer(self, singleShot=True, interval=6000, timeout=lambda: self.status.setText(""))
+        self._busy = 0
+
+        right = QWidget()
+        rcol = QVBoxLayout(right)
+        rcol.setContentsMargins(0, 0, 0, 0)
+        rcol.setSpacing(8)
+        rcol.addWidget(bar)
+        rcol.addWidget(self.banner)
+        rcol.addWidget(self.dl_card)
+        rcol.addWidget(content, 1)
+
         split = QSplitter()
-        split.addWidget(self.tree)
-        split.addWidget(self.grid)
-        split.setSizes([240, 940])
+        split.setHandleWidth(8)
+        split.setChildrenCollapsible(False)
+        split.addWidget(rail)
+        split.addWidget(right)
+        split.setStretchFactor(1, 1)
+        rail.setMinimumWidth(210)
+        rail.setMaximumWidth(380)
+        split.setSizes([256, 976])
 
         root = QWidget()
         lay = QVBoxLayout(root)
-        lay.setContentsMargins(10, 10, 10, 4)
-        lay.addLayout(top)
-        lay.addWidget(self.banner)
-        lay.addWidget(self.downloads)
-        lay.addWidget(split, 1)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.addWidget(split)
         self.setCentralWidget(root)
-        self.statusBar().showMessage("Select clips and Ctrl+C, or drag them into Discord")
+
+        if QGuiApplication.platformName() == "windows":
+            win32.style_title_bar(int(self.winId()), theme.PAGE, theme.FG, theme.PAGE)
 
         self._wire()
         self._actions()
@@ -90,7 +194,7 @@ class MainWindow(QMainWindow):
 
     def _wire(self):
         c = self.ctx
-        self.tree.folder_selected.connect(lambda _: self.refresh_grid())
+        self.tree.folder_selected.connect(lambda _: self._view_changed())
         self.tree.clips_dropped.connect(self._move_to)
         self.tree.files_dropped.connect(self._import_to)
         self.tree.new_folder.connect(self._new_folder)
@@ -107,28 +211,35 @@ class MainWindow(QMainWindow):
         c.jobs.download_done.connect(self._dl_done)
         c.jobs.download_failed.connect(self._dl_failed)
         c.jobs.failed.connect(self.notify)
-        c.jobs.busy.connect(lambda n: self.statusBar().showMessage(f"working on {n} clip(s)…" if n else "ready", 0 if n else 3000))
+        c.jobs.busy.connect(self._set_busy)
 
     def _actions(self):
-        def act(text, keys, fn, target=None):
+        def act(text, keys, fn, icon=None, color=theme.FG2, target=None):
             a = QAction(text, target or self.grid)
+            if icon:
+                a.setIcon(theme.icon(icon, color))
             a.setShortcuts([QKeySequence(k) for k in keys])
             a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             a.triggered.connect(fn)
             (target or self.grid).addAction(a)
             return a
-        self.a_copy = act("Copy for Discord", ["Ctrl+C"], self.copy_selected)
-        self.a_open = act("Open", ["Return", "Enter"], self._open)
-        self.a_show = act("Show in Explorer", [], self._show_in_explorer)
-        self.a_fav = act("Favorite", ["F"], self._toggle_fav)
-        self.a_tags = act("Tags…", ["T"], self._edit_tags)
-        self.a_rename = act("Rename", ["F2"], lambda: self._rename(self._one()))
-        self.a_delete = act("Delete", ["Del"], lambda: self._trash(self.grid.selected_rels()))
+        self.a_copy = act("Copy for Discord", ["Ctrl+C"], self.copy_selected, "copy")
+        self.a_open = act("Open", ["Return", "Enter"], self._open, "play")
+        self.a_show = act("Show in Explorer", [], self._show_in_explorer, "explorer")
+        self.a_fav = act("Favorite", ["F"], self._toggle_fav, "star")
+        self.a_tags = act("Tags…", ["T"], self._edit_tags, "tag")
+        self.a_rename = act("Rename", ["F2"], lambda: self._rename(self._one()), "pencil")
+        self.a_delete = act("Delete", ["Del"], lambda: self._trash(self.grid.selected_rels()), "trash", theme.RED)
+        for a in (self.a_open, self.a_show, self.a_fav, self.a_tags, self.a_rename, self.a_delete):
+            a.setShortcutVisibleInContextMenu(True)
+        self.a_copy.setShortcutVisibleInContextMenu(True)
         undo = QAction("Undo", self, shortcut=QKeySequence("Ctrl+Z"), triggered=self._undo)
         undo.setShortcutContext(Qt.WindowShortcut)
         self.addAction(undo)
         find = QAction("Find", self, shortcut=QKeySequence("Ctrl+F"), triggered=self.search.setFocus)
         self.addAction(find)
+        paste = QAction("Link", self, shortcut=QKeySequence("Ctrl+L"), triggered=self.link.setFocus)
+        self.addAction(paste)
 
     # ---------- views ----------
 
@@ -139,23 +250,76 @@ class MainWindow(QMainWindow):
         self.tree.select(key, emit=False)
         self.refresh_grid()
 
+    def _view_changed(self) -> None:
+        self.grid.selectionModel().clearSelection()
+        self.refresh_grid()
+        self.grid.scrollToTop()
+
+    def _set_sort(self, key: str) -> None:
+        s = self.ctx.settings
+        if s.sort != key:
+            s.sort = key
+            try:
+                s.save()
+            except OSError:
+                pass
+        self.refresh_grid()
+        self.grid.scrollToTop()
+
     def refresh_grid(self) -> None:
         s = self.ctx.store
         text = self.search.text().strip()
         key = self.tree.current_key()
         if text:
             rels = [c.rel_path for c in s.search(text)]
+            view = "search"
+        elif key == LATEST:
+            rels = [c.rel_path for c in s.latest()]
+            view = key
         elif key == FAVORITES:
             rels = [c.rel_path for c in s.favorites()]
+            view = key
         elif key == RECENT:
             rels = [c.rel_path for c in s.recent()]
+            view = key
         else:
-            rels = self.ctx.library.clips_in(key)
+            order = self.ctx.settings.sort if self.ctx.settings.sort in ("new", "name") else "new"
+            rels = self.ctx.library.clips_in(key, order=order)
+            view = "folder"
         self.grid.model().set_rels(rels)
+        self.grid.empty_text = EMPTY[view]
+        self.grid.viewport().update()
+        self._set_header(key, text, len(rels))
+
+    def _set_header(self, key: str, text: str, n: int) -> None:
+        if text:
+            self.title.setText("Search")
+            self.count.setText(plural(n, "result"))
+        elif key in VIRTUAL or key == INBOX:
+            self.title.setText(self.tree.title(key))
+            self.count.setText(plural(n))
+        else:
+            *parents, last = key.split("/")
+            crumbs = "".join(f'<span style="color:{theme.MUTED}">{p}&nbsp;/&nbsp;</span>' for p in parents)
+            self.title.setText(crumbs + last)
+            self.count.setText(plural(n))
+        self.sort_box.setVisible(not text and key not in VIRTUAL)
+
+    def update_counts(self) -> None:
+        s = self.ctx.store
+        clips = s.all()
+        per_folder = Counter(c.folder for c in clips)
+        counts = dict(per_folder)
+        counts[INBOX] = per_folder.get(INBOX, 0) + per_folder.get("", 0)
+        counts[LATEST] = len(clips)
+        counts[FAVORITES] = sum(1 for c in clips if c.favorite)
+        counts[RECENT] = len(s.recent())
+        self.tree.set_counts(counts)
 
     def rescan(self) -> None:
         self.ctx.library.scan()  # new clips reach jobs.process through library.on_added
         self.tree.refresh(self.ctx.library.folders())
+        self.update_counts()
         selected = set(self.grid.selected_rels())
         self.refresh_grid()
         m = self.grid.model()
@@ -164,7 +328,17 @@ class MainWindow(QMainWindow):
                 self.grid.selectionModel().select(m.index(row), QItemSelectionModel.Select)
 
     def notify(self, msg: str) -> None:
-        self.statusBar().showMessage(msg, 6000)
+        self.status.setText(msg)
+        self._status_timer.start()
+
+    def _set_busy(self, n: int) -> None:
+        self._busy = n
+        if n:
+            self.status.setText(f"Working on {plural(n, 'file')}…")
+            self._status_timer.stop()
+        elif self.status.text().startswith("Working on"):
+            self.status.setText("Ready")
+            self._status_timer.start(3000)
 
     # ---------- clip actions ----------
 
@@ -176,6 +350,7 @@ class MainWindow(QMainWindow):
         self.ctx.actions.copy(self.grid.selected_rels())
 
     def on_clips_changed(self, rels: list) -> None:
+        self.update_counts()
         if self.tree.current_key() in (FAVORITES, RECENT) and not self.search.text().strip():
             self.refresh_grid()
         else:
@@ -203,8 +378,8 @@ class MainWindow(QMainWindow):
             return
         self.grid._stop_preview()
         old = rel.rpartition("/")[2]
-        is_clip = old.lower().endswith(".mp4")
-        shown = old[:-4] if is_clip else old
+        is_file = self.ctx.paths.abs(rel).is_file()
+        shown = display_name(old) if is_file else old
         text, ok = QInputDialog.getText(self, "Rename", "New name:", text=shown)
         if not ok or not text.strip() or text.strip() == shown:
             return
@@ -214,7 +389,7 @@ class MainWindow(QMainWindow):
             self.notify(f"Rename failed: {e}")
             return
         self.rescan()
-        if not is_clip:
+        if not is_file:
             self.tree.select(new, emit=False)
             self.refresh_grid()
 
@@ -230,7 +405,7 @@ class MainWindow(QMainWindow):
 
     def _drop_folder(self) -> str:
         key = self.tree.current_key()
-        return INBOX if key in (FAVORITES, RECENT) else key
+        return INBOX if key in VIRTUAL else key
 
     def _import_to(self, files, dest: str):
         try:
@@ -240,7 +415,8 @@ class MainWindow(QMainWindow):
             return
         self.rescan()
         self.ctx.jobs.process(rels)
-        self.notify(f"Imported {len(rels)} clip(s)")
+        self.grid.select_rels(rels)
+        self.notify(f"Added {plural(len(rels))} to {self.tree.title(dest) if dest == INBOX else dest}")
 
     def _new_folder(self, parent: str):
         name, ok = QInputDialog.getText(self, "New folder", "Folder name:")
@@ -255,61 +431,113 @@ class MainWindow(QMainWindow):
         self.tree.select(rel)
 
     def _grid_menu(self, pos):
-        if not self.grid.indexAt(pos).isValid():
+        idx = self.grid.indexAt(pos)
+        if not idx.isValid():
             return
+        if not self.grid.selectionModel().isSelected(idx):
+            self.grid.setCurrentIndex(idx)
+        rels = self.grid.selected_rels()
+        s = self.ctx.store
+        all_fav = bool(rels) and all((s.get(r) and s.get(r).favorite) for r in rels)
+        self.a_fav.setText("Unfavorite" if all_fav else "Favorite")
+        self.a_open.setVisible(len(rels) == 1)
+        self.a_rename.setVisible(len(rels) == 1)
         m = QMenu(self)
-        for a in (self.a_copy, self.a_open, self.a_show, None, self.a_fav, self.a_tags, self.a_rename, self.a_delete):
+        for a in (self.a_copy, self.a_open, self.a_show, None, self.a_fav, self.a_tags, self.a_rename):
             m.addSeparator() if a is None else m.addAction(a)
-        move = m.addMenu("Move to")
+        move = m.addMenu(theme.icon("folder"), "Move to")
         for rel in [INBOX] + [f for f in self.ctx.library.folders() if f != INBOX]:
-            move.addAction(rel, lambda r=rel: self._move_to(self.grid.selected_rels(), r))
+            label = "Inbox" if rel == INBOX else "    " * rel.count("/") + rel.rpartition("/")[2]
+            move.addAction(theme.icon("inbox" if rel == INBOX else "folder"), label,
+                           lambda r=rel: self._move_to(self.grid.selected_rels(), r))
+        m.addSeparator()
+        m.addAction(self.a_delete)
         m.exec(self.grid.viewport().mapToGlobal(pos))
+        self.a_open.setVisible(True)
+        self.a_rename.setVisible(True)
 
     # ---------- downloads ----------
 
     def _download(self):
         url = self.link.text().strip()
         if not url:
+            self.link.setFocus()
             return
         self.link.clear()
         self.ctx.jobs.download(url)
 
-    def _dl_row(self, job_id: str, text: str, retry=None):
-        it = self._dl_items.get(job_id)
-        if it is None:
-            it = QListWidgetItem()
-            self.downloads.insertItem(0, it)
-            self._dl_items[job_id] = it
+    def _dl_row(self, job_id: str, icon: str, color: str, text: str, tip: str = "", retry=None, show=None):
         w = QWidget()
+        w.setFixedHeight(36)
+        old = self._dl_items.get(job_id)
+        if old is None:
+            self.downloads.insertWidget(0, w)
+        else:
+            self.downloads.replaceWidget(old, w)
+            old.deleteLater()
+        self._dl_items[job_id] = w
         row = QHBoxLayout(w)
-        row.setContentsMargins(6, 2, 6, 2)
-        row.addWidget(QLabel(text), 1)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        ic = QLabel()
+        ic.setPixmap(theme.pixmap(icon, color, 16))
+        row.addWidget(ic)
+        label = QLabel(text)
+        label.setToolTip(tip or text)
+        label.setMinimumWidth(80)
+        row.addWidget(label, 1)
+
+        def tool(icon_name, tip_text, fn, text_label=""):
+            b = QToolButton(objectName="ghost", toolTip=tip_text)
+            b.setIcon(theme.icon(icon_name))
+            if text_label:
+                b.setText(" " + text_label)
+                b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        if show:
+            tool("latest", "Show it", show, "Show")
         if retry:
             def do_retry():
                 self._remove_dl(job_id)
                 retry()
-            row.addWidget(QPushButton("Retry", clicked=do_retry))
-            row.addWidget(QPushButton("✕", clicked=lambda: self._remove_dl(job_id)))
-        it.setSizeHint(w.sizeHint())
-        self.downloads.setItemWidget(it, w)
-        self.downloads.show()
+            tool("retry", "Try again", do_retry, "Retry")
+        if retry or show:
+            tool("x", "Dismiss", lambda: self._remove_dl(job_id))
+        self.dl_card.setVisible(True)
 
     def _remove_dl(self, job_id: str):
-        it = self._dl_items.pop(job_id, None)
-        if it is not None:
-            self.downloads.takeItem(self.downloads.row(it))
-        self.downloads.setVisible(bool(self._dl_items))
+        w = self._dl_items.pop(job_id, None)
+        if w is not None:
+            self.downloads.removeWidget(w)
+            w.deleteLater()
+        self.dl_card.setVisible(bool(self._dl_items))
+
+    @staticmethod
+    def _short_url(url: str) -> str:
+        u = url.split("://", 1)[-1].split("?", 1)[0].removeprefix("www.")
+        return u if len(u) <= 60 else u[:57] + "…"
 
     def _dl_started(self, job_id: str, url: str):
-        self._dl_row(job_id, f"⏳  Downloading {url}")
+        self._dl_row(job_id, "loader", theme.ACCENT_TEXT, f"Downloading {self._short_url(url)}…", url)
 
     def _dl_done(self, job_id: str, rels: list):
-        self._dl_row(job_id, f"✅  Saved {len(rels)} clip(s) to Inbox")
-        QTimer.singleShot(5000, lambda: self._remove_dl(job_id))
+        kinds = {"photo" if is_image(r) else "video" for r in rels}
+        what = plural(len(rels), kinds.pop() if len(kinds) == 1 else "file")
+        self._dl_row(job_id, "check", theme.GREEN, f"Saved {what} to Inbox", show=lambda: self._show_new(rels, job_id))
+        QTimer.singleShot(8000, lambda: self._remove_dl(job_id))
         self.rescan()
+        self.grid.select_rels(rels)
+
+    def _show_new(self, rels: list, job_id: str):
+        self._remove_dl(job_id)
+        self.show_folder(LATEST)
+        self.grid.select_rels(rels)
+        self.grid.setFocus()
 
     def _dl_failed(self, job_id: str, msg: str, retry):
-        self._dl_row(job_id, "❌  " + msg.strip().splitlines()[0][:200], retry)
+        first = msg.strip().splitlines()[0][:200] if msg.strip() else "Download failed"
+        self._dl_row(job_id, "alert", theme.RED, first, msg.strip(), retry)
 
     # ---------- window ----------
 

@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -275,3 +276,120 @@ def test_make_compatible_reencodes_vp9(tmp_path):
     assert make_compatible(str(f)) is True
     assert probe_codecs(str(f)) == {"video": "h264", "audio": "aac"}
     assert make_compatible(str(f)) is False  # already fine, left alone
+
+
+# ---------- photo posts ----------
+
+PHOTO_NODE = {
+    "__typename": "XIGPolarisImageMedia",
+    "code": SC,
+    "pk": "4043167516674236190",
+    "media_type": 1,
+    "product_type": "feed",
+    "user": {"username": "someone"},
+    "caption": {"text": "a photo"},
+    "display_uri": "https://scontent.cdninstagram.com/v/small_640.jpg",
+    "original_width": 1440,
+    "original_height": 1800,
+    "image_versions2": {"candidates": [
+        {"url": "https://scontent.cdninstagram.com/v/c_720.jpg", "width": 720, "height": 900},
+        {"url": "https://scontent.cdninstagram.com/v/c_1440.jpg", "width": 1440, "height": 1800},
+        {"url": "https://scontent.cdninstagram.com/v/c_320.jpg", "width": 320, "height": 400},
+    ]},
+}
+VIDEO_NODE_NO_URLS = {
+    "__typename": "XIGPolarisVideoMedia", "code": SC, "media_type": 2, "product_type": "clips",
+    "user": {"username": "someone"},
+    "image_versions2": {"candidates": [{"url": "https://scontent.cdninstagram.com/v/cover.jpg",
+                                        "width": 1080, "height": 1920}]},
+}
+
+
+def test_normalize_photo_node_picks_largest_candidate():
+    m = ex.normalize(PHOTO_NODE, SC, "t")
+    assert m.videos == [] and len(m.images) == 1
+    assert m.images[0].url.endswith("c_1440.jpg") and m.images[0].pixels == 1440 * 1800
+    assert m.to_dict()["images"][0]["width"] == 1440
+
+
+def test_photo_image_fallbacks():
+    res = {"__typename": "GraphImage", "display_resources": [
+        {"src": "https://a/s.jpg", "config_width": 100, "config_height": 100},
+        {"src": "https://a/b.jpg", "config_width": 640, "config_height": 640}]}
+    assert ex.normalize(res, SC, "t").images[0].url == "https://a/b.jpg"
+    flat = {"is_video": False, "display_url": "https://a/d.jpg", "dimensions": {"width": 5, "height": 6}}
+    img = ex.normalize(flat, SC, "t").images[0]
+    assert (img.url, img.width, img.height) == ("https://a/d.jpg", 5, 6)
+
+
+def test_normalize_carousel_with_video_and_photo():
+    node = {"code": SC, "user": {"username": "u"}, "carousel_media": [
+        {"media_type": 1, "image_versions2": {"candidates": [{"url": "https://a/p.jpg", "width": 2, "height": 2}]}},
+        {"media_type": 2, "video_versions": [{"url": "https://a/1.mp4", "width": 1, "height": 1}]},
+    ]}
+    m = ex.normalize(node, SC, "t")
+    assert len(m.videos) == 1 and len(m.images) == 1
+
+
+def test_video_node_without_urls_is_not_a_photo():
+    m = ex.normalize(VIDEO_NODE_NO_URLS, SC, "t")
+    assert m.videos == [] and m.images == []
+
+
+def test_extract_photo_post_succeeds():
+    body = {"data": {"xig_polaris_media": {"if_not_gated_logged_out": PHOTO_NODE}}}
+    c = FakeClient({"get_ruling_for_content": resp('{"status":"ok"}'),
+                    "/api/graphql": resp(json.dumps(body))})
+    m = ex.extract(f"https://www.instagram.com/p/{SC}/", c)
+    assert m.source == "polaris_graphql" and len(m.images) == 1 and not m.videos
+
+
+def test_extract_video_without_urls_falls_through_to_next_strategy():
+    bad = {"data": {"xig_polaris_media": {"if_not_gated_logged_out": VIDEO_NODE_NO_URLS}}}
+    good = {"data": {"xdt_api__v1__media__shortcode__web_info": {"items": [V1_ITEM]}}}
+    c = FakeClient({"get_ruling_for_content": resp('{"status":"ok"}'),
+                    "/api/graphql": resp(json.dumps(bad)),
+                    "/graphql/query": resp(json.dumps(good))})
+    m = ex.extract(f"https://www.instagram.com/reel/{SC}/", c)
+    assert m.source == "webinfo_graphql" and m.videos and not m.images
+
+
+def test_page_scrape_finds_photo_post():
+    html = f'<script type="application/json">{json.dumps({"x": {"items": [PHOTO_NODE]}})}</script>'
+    assert ex._scrape_html(html, SC)["code"] == SC
+
+
+def test_extract_failure_first_line_is_readable():
+    c = FakeClient({"get_ruling_for_content": resp('{"status":"ok"}')})
+    with pytest.raises(ex.ExtractionError) as e:
+        ex.extract(f"https://www.instagram.com/p/{SC}/", c)
+    first = str(e.value).splitlines()[0]
+    assert first == ("Instagram wouldn't give us this post "
+                     "(it may be private, removed, or rate-limiting logged-out downloads).")
+    assert "all strategies failed" in str(e.value)
+
+
+def test_download_image_writes_part_then_final(monkeypatch, tmp_path):
+    import reelgrab.downloader as d
+    from reelgrab.models import ImageItem, Media
+
+    def fake_fetch(client, url, dest, progress=None, headers=None):
+        assert dest.endswith(".part.jpg")
+        Path(dest).write_bytes(b"img")
+    monkeypatch.setattr(d, "fetch", fake_fetch)
+    monkeypatch.setattr(d, "make_compatible", lambda p: pytest.fail("must not touch images"))
+    m = Media("ABC", "someone", images=[ImageItem("https://scontent.cdninstagram.com/v/x.JPG?a=1", 1, 1)])
+    assert d.download(m, None, str(tmp_path)) == [str(tmp_path / "someone_ABC.jpg")]
+    assert (tmp_path / "someone_ABC.jpg").read_bytes() == b"img" and not list(tmp_path.glob("*.part*"))
+
+
+def test_download_mixed_post_numbers_items(monkeypatch, tmp_path):
+    import reelgrab.downloader as d
+    from reelgrab.models import ImageItem, Media, VideoItem, VideoVariant
+    monkeypatch.setattr(d, "fetch", lambda client, url, dest, progress=None, headers=None: Path(dest).write_bytes(b"d"))
+    monkeypatch.setattr(d, "make_compatible", lambda p: False)
+    m = Media("ABC", "someone",
+              videos=[VideoItem(variants=[VideoVariant("https://x/v.mp4", 1, 1)])],
+              images=[ImageItem("https://x/i.png", 1, 1)])
+    out = d.download(m, None, str(tmp_path), "progressive")
+    assert [Path(p).name for p in out] == ["someone_ABC_1.mp4", "someone_ABC_2.png"]

@@ -2,19 +2,22 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen, QPixmap
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListView, QStyle, QStyledItemDelegate
 
+from ..library import display_name, is_clip_name, is_image, media_ext
 from ..sending import RELS_MIME, make_mime
 from ..store import Clip
+from . import theme
 
-TILE_W, TILE_H = 180, 330
-IMG_H = 260
-# tray flyout: 3 columns in a 380px window, no tag chips
-COMPACT = {"tile_w": 106, "tile_h": 190, "img_h": 142, "tags": False, "preview": False}
+TILE_W, TILE_H = 188, 344
+IMG_H = 244
+# tray flyout: 3 columns in a 380px window, name only
+COMPACT = {"tile_w": 112, "tile_h": 196, "img_h": 150, "tags": False, "preview": False}
 FULL = {"tile_w": TILE_W, "tile_h": TILE_H, "img_h": IMG_H, "tags": True, "preview": True}
 ClipRole = Qt.UserRole + 1
+OUTER, INNER = 5, 6  # gap around a tile, padding inside it
 
 
 def fmt_duration(sec: float | None) -> str:
@@ -26,6 +29,15 @@ def fmt_duration(sec: float | None) -> str:
 
 def fmt_size(n: int) -> str:
     return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
+
+
+def kind_label(rel: str) -> str:
+    return "GIF" if media_ext(rel) == ".gif" else "Photo"
+
+
+def image_rect(tile: QRect, size: dict) -> QRect:
+    r = tile.adjusted(OUTER, OUTER, -OUTER, -OUTER)
+    return QRect(r.left() + INNER, r.top() + INNER, r.width() - 2 * INNER, size["img_h"])
 
 
 class ClipModel(QAbstractListModel):
@@ -62,15 +74,27 @@ class ClipModel(QAbstractListModel):
         return c
 
     def pixmap(self, rel: str) -> QPixmap | None:
+        """the tile picture at the screen's pixel density: a photo itself, a clip's thumbnail."""
         try:
-            key = str(self.ctx.jobs.thumb_path(rel))
+            thumb = self.ctx.jobs.thumb_path(rel)
         except OSError:
             return None
+        src = self.ctx.paths.abs(rel) if is_image(rel) else thumb
+        key = f"{thumb.name}|{src.suffix}|{self.size['tile_w']}"
         pm = self._pix.get(key)
-        if pm is None and Path(key).exists():
-            pm = QPixmap(key)
-            if not pm.isNull():
-                pm = pm.scaled(self.size["tile_w"] - 12, self.size["img_h"], Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if pm is None and src.exists():
+            dpr = theme._dpr()
+            box = QSize(round((self.size["tile_w"] - 2 * (OUTER + INNER)) * dpr), round(self.size["img_h"] * dpr))
+            reader = QImageReader(str(src))
+            reader.setAutoTransform(True)
+            if reader.size().isValid():
+                reader.setScaledSize(reader.size().scaled(box, Qt.KeepAspectRatio))
+            img = reader.read()
+            if not img.isNull():
+                pm = QPixmap.fromImage(img)
+                if pm.width() > box.width() or pm.height() > box.height():
+                    pm = pm.scaled(box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                pm.setDevicePixelRatio(dpr)
                 self._pix[key] = pm
         return pm
 
@@ -96,7 +120,8 @@ class ClipModel(QAbstractListModel):
         if role == Qt.ToolTipRole:
             c = self.clip(rel)
             tags = f"\ntags: {', '.join(c.tags)}" if c.tags else ""
-            return f"{rel}\n{fmt_size(c.size)}{tags}"
+            sent = f"\nsent {c.send_count}x" if c.send_count else ""
+            return f"{rel}\n{fmt_size(c.size)}{sent}{tags}"
         return None
 
     def flags(self, index):
@@ -128,77 +153,110 @@ class ClipDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.ctx = ctx
         self.size = size
+        self.name_font = theme.font(13, QFont.Medium)
+        self.small_font = theme.font(theme.SMALL_PX)
+        self.badge_font = theme.font(11, QFont.Medium)
 
     def sizeHint(self, option, index):
         return QSize(self.size["tile_w"], self.size["tile_h"])
+
+    def _pill(self, p: QPainter, rect: QRect, text: str, bg: QColor, fg: QColor, radius: float) -> None:
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(QRectF(rect), radius, radius)
+        p.setPen(fg)
+        p.drawText(rect, Qt.AlignCenter, text)
 
     def paint(self, p: QPainter, option, index):
         model: ClipModel = index.model()
         rel = model.rel_at(index.row())
         clip: Clip = index.data(ClipRole)
-        r = option.rect.adjusted(4, 4, -4, -4)
+        full = self.size["tags"]
+        r = option.rect.adjusted(OUTER, OUTER, -OUTER, -OUTER)
+        selected = bool(option.state & QStyle.State_Selected)
+        hover = bool(option.state & QStyle.State_MouseOver)
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        selected = option.state & QStyle.State_Selected
-        hover = option.state & QStyle.State_MouseOver
-        p.setPen(QPen(QColor("#8b5cf6"), 2) if selected else Qt.NoPen)
-        p.setBrush(QColor("#2d2640") if selected else QColor("#26262b") if hover else QColor("#1e1e22"))
-        p.drawRoundedRect(r, 8, 8)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
 
-        img = QRect(r.left() + 2, r.top() + 2, r.width() - 4, self.size["img_h"])
-        p.setBrush(QColor("#000"))
+        # card
+        fill = theme.ACCENT_SOFT if selected else theme.HOVER if hover else theme.POP
+        p.setPen(QPen(QColor(theme.ACCENT_HOVER), 2) if selected else Qt.NoPen)
+        p.setBrush(QColor(fill))
+        p.drawRoundedRect(QRectF(r).adjusted(1, 1, -1, -1) if selected else QRectF(r), theme.RADIUS, theme.RADIUS)
+
+        # picture, letterboxed on the well and clipped to rounded corners
+        img = image_rect(option.rect, self.size)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(img), 6, 6)
         p.setPen(Qt.NoPen)
-        p.drawRoundedRect(img, 6, 6)
+        p.setBrush(QColor(theme.WELL))
+        p.drawPath(path)
         pm = model.pixmap(rel)
         if pm:
-            x = img.left() + (img.width() - pm.width()) // 2
-            y = img.top() + (img.height() - pm.height()) // 2
-            p.drawPixmap(x, y, pm)
+            w, h = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+            p.save()
+            p.setClipPath(path)
+            p.drawPixmap(QRectF(img.left() + (img.width() - w) / 2, img.top() + (img.height() - h) / 2, w, h),
+                         pm, QRectF(pm.rect()))
+            p.restore()
         else:
-            p.setPen(QColor("#666"))
-            p.drawText(img, Qt.AlignCenter, "…")
+            p.drawPixmap(img.center().x() - 10, img.center().y() - 10,
+                         theme.pixmap("image" if is_image(rel) else "play", theme.BORDER_STRONG, 20))
 
-        small = QFont(option.font)
-        small.setPointSizeF(max(7.0, option.font.pointSizeF() - 1))
-        p.setFont(small)
-        fm = QFontMetrics(small)
-
-        def badge(text, rect_fn, bg):
-            w = fm.horizontalAdvance(text) + 10
-            br = rect_fn(w, fm.height() + 4)
-            p.setPen(Qt.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(br, 4, 4)
-            p.setPen(QColor("white"))
-            p.drawText(br, Qt.AlignCenter, text)
-
-        dur = fmt_duration(clip.duration)
-        if dur:
-            badge(dur, lambda w, h: QRect(img.left() + 6, img.bottom() - h - 6, w, h), QColor(0, 0, 0, 170))
-        big = clip.size > self.ctx.sender.limit_bytes
-        badge(fmt_size(clip.size), lambda w, h: QRect(img.right() - w - 6, img.bottom() - h - 6, w, h),
-              QColor("#d97706") if big else QColor(0, 0, 0, 170))
+        # badges on the picture
+        p.setFont(self.badge_font)
+        fm = QFontMetrics(self.badge_font)
+        dark = QColor(0, 0, 0, 170)
+        kind = fmt_duration(clip.duration) if not is_image(rel) else kind_label(rel)
+        if kind:
+            bw = fm.horizontalAdvance(kind) + 12
+            self._pill(p, QRect(img.left() + 6, img.bottom() - 26, bw, 20), kind, dark, QColor(theme.WHITE), 6)
         if clip.favorite:
-            badge("★", lambda w, h: QRect(img.right() - w - 6, img.top() + 6, w, h), QColor(0, 0, 0, 170))
-
-        p.setFont(option.font)
-        p.setPen(QColor("#eee"))
-        name_r = QRect(r.left() + 8, img.bottom() + 6, r.width() - 16, QFontMetrics(option.font).height())
-        name = clip.name[:-4] if clip.name.lower().endswith(".mp4") else clip.name
-        p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter,
-                   QFontMetrics(option.font).elidedText(name, Qt.ElideRight, name_r.width()))
-
-        p.setFont(small)
-        x, y = r.left() + 8, name_r.bottom() + 6
-        for tag in clip.tags[:3] if self.size["tags"] else []:
-            w = fm.horizontalAdvance(tag) + 10
-            if x + w > r.right() - 6:
-                break
+            s = 22 if full else 18
+            fr = QRect(img.right() - s - 5, img.top() + 5, s, s)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#3b3552"))
-            p.drawRoundedRect(QRect(x, y, w, fm.height() + 2), 6, 6)
-            p.setPen(QColor("#d8ccff"))
-            p.drawText(QRect(x, y, w, fm.height() + 2), Qt.AlignCenter, tag)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawEllipse(fr)
+            ip = theme.pixmap("star-fill", theme.WHITE, s - 10)
+            p.drawPixmap(fr.left() + 5, fr.top() + 5, ip)
+
+        # name
+        name = display_name(clip.name)
+        p.setFont(self.name_font)
+        nfm = QFontMetrics(self.name_font)
+        name_r = QRect(r.left() + INNER + 2, img.bottom() + (10 if full else 7), r.width() - 2 * INNER - 4, nfm.height())
+        p.setPen(QColor(theme.WHITE if selected else theme.FG))
+        p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter, nfm.elidedText(name, Qt.ElideRight, name_r.width()))
+        if not full:
+            p.restore()
+            return
+
+        # meta: what it is and how big; amber when it has to be shrunk for discord
+        p.setFont(self.small_font)
+        sfm = QFontMetrics(self.small_font)
+        meta_r = QRect(name_r.left(), name_r.bottom() + 3, name_r.width(), sfm.height())
+        big = not is_image(rel) and clip.size > self.ctx.sender.limit_bytes
+        left = "Video" if not is_image(rel) else kind_label(rel)
+        p.setPen(QColor(theme.MUTED))
+        p.drawText(meta_r, Qt.AlignLeft | Qt.AlignVCenter, left)
+        x = meta_r.left() + sfm.horizontalAdvance(left)
+        dot = "  ·  "
+        p.drawText(QRect(x, meta_r.top(), 40, meta_r.height()), Qt.AlignLeft | Qt.AlignVCenter, dot)
+        x += sfm.horizontalAdvance(dot)
+        p.setPen(QColor(theme.AMBER if big else theme.MUTED))
+        p.drawText(QRect(x, meta_r.top(), meta_r.right() - x, meta_r.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                   fmt_size(clip.size))
+
+        # tags
+        p.setFont(self.badge_font)
+        x, y = name_r.left(), meta_r.bottom() + 8
+        for tag in clip.tags[:3]:
+            w = fm.horizontalAdvance(tag) + 14
+            if x + w > r.right() - INNER:
+                break
+            self._pill(p, QRect(x, y, w, 20), tag, QColor(theme.ACCENT_SOFT if not selected else theme.ACCENT_SOFT_HOVER),
+                       QColor(theme.ACCENT_TEXT), 10)
             x += w + 4
         p.restore()
 
@@ -209,26 +267,74 @@ class ClipGrid(QListView):
     def __init__(self, ctx, parent=None, compact: bool = False):
         super().__init__(parent)
         self.ctx = ctx
-        self.tile_size = COMPACT if compact else FULL
+        self._base = COMPACT if compact else FULL
+        self.tile_size = dict(self._base)  # this grid's own copy: it stretches to fill each row
         self.setViewMode(QListView.IconMode)
         self.setResizeMode(QListView.Adjust)
         self.setMovement(QListView.Static)
-        self.setUniformItemSizes(True)
-        self.setSpacing(2 if compact else 4)
+        self.setUniformItemSizes(False)  # tiles change size with the window; no cached size
+        self.setSpacing(0)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragOnly)
         self.setDefaultDropAction(Qt.CopyAction)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.verticalScrollBar().setSingleStep(24)
         self.viewport().setAcceptDrops(True)
         self.setMouseTracking(True)
         self.setItemDelegate(ClipDelegate(ctx, self, self.tile_size))
         self.setModel(ClipModel(ctx, self.tile_size))
+        self.empty_text = ("Nothing here yet", "Paste a link above, or drop videos and pictures here.")
         self.internal_drop = False  # set by the folder tree when a drag lands on it
         self._hover_row = -1
         self._hover_timer = QTimer(self, singleShot=True, interval=350, timeout=self._start_preview)
         self._player = None
         self._video = None
         self.verticalScrollBar().valueChanged.connect(lambda _: self._stop_preview())
+
+    # ---------- tiles fill the row ----------
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_tiles()
+
+    def _fit_tiles(self) -> None:
+        b = self._base
+        sb = self.verticalScrollBar()
+        # the same width whether or not the scroll bar shows, so its coming and going can't loop
+        avail = self.viewport().width() + (sb.width() if sb.isVisible() else 0) - sb.sizeHint().width() - 2
+        if avail <= 0:
+            return
+        n = max(1, avail // b["tile_w"])
+        w = min(avail // n, int(b["tile_w"] * 1.5))
+        if w == self.tile_size["tile_w"]:
+            return
+        img_h = round(b["img_h"] * w / b["tile_w"])
+        self.tile_size.update(tile_w=w, img_h=img_h, tile_h=img_h + b["tile_h"] - b["img_h"])
+        self.model()._pix.clear()
+        self.doItemsLayout()
+
+    # ---------- empty state ----------
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.model().rowCount() or not self.empty_text:
+            return
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        c = self.viewport().rect().center()
+        compact = self._base is COMPACT
+        top = c.y() - (40 if compact else 60)
+        p.drawPixmap(c.x() - 16, top, theme.pixmap("image", theme.BORDER_STRONG, 32))
+        title, hint = self.empty_text
+        p.setFont(theme.font(15 if not compact else 13, QFont.Medium))
+        p.setPen(QColor(theme.FG2))
+        w = self.viewport().width() - 40
+        p.drawText(QRect(20, top + 44, w, 22), Qt.AlignHCenter | Qt.AlignVCenter, title)
+        p.setFont(theme.font(theme.SMALL_PX if compact else 13))
+        p.setPen(QColor(theme.MUTED))
+        p.drawText(QRect(20, top + 68, w, 40), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, hint)
+        p.end()
 
     # ---------- hover preview ----------
 
@@ -253,6 +359,7 @@ class ClipGrid(QListView):
             from PySide6.QtMultimediaWidgets import QVideoWidget
             self._video = QVideoWidget(self.viewport())
             self._video.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._video.setStyleSheet(f"background: {theme.WELL};")
             self._video.hide()
             self._player = QMediaPlayer(self)
             self._player.setVideoOutput(self._video)  # no audio output set, so previews are muted
@@ -261,15 +368,16 @@ class ClipGrid(QListView):
     def _start_preview(self):
         if self._hover_row < 0 or self._hover_row >= self.model().rowCount():
             return
+        rel = self.model().rel_at(self._hover_row)
+        if is_image(rel):  # a picture is already all there is to see
+            return
         try:
             self._ensure_player()
         except Exception:
             return
         idx = self.model().index(self._hover_row)
-        rect = self.visualRect(idx).adjusted(6, 6, -6, 0)
-        rect.setHeight(self.tile_size["img_h"])
-        self._video.setGeometry(rect)
-        self._player.setSource(QUrl.fromLocalFile(str(self.ctx.paths.abs(self.model().rel_at(self._hover_row)))))
+        self._video.setGeometry(image_rect(self.visualRect(idx), self.tile_size))
+        self._player.setSource(QUrl.fromLocalFile(str(self.ctx.paths.abs(rel))))
         self._video.show()
         self._player.play()
 
@@ -301,7 +409,7 @@ class ClipGrid(QListView):
     def dropEvent(self, e):
         if self._external(e):
             files = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
-            files = [f for f in files if f.suffix.lower() == ".mp4" and f.is_file()]
+            files = [f for f in files if is_clip_name(f.name) and f.is_file()]
             if files:
                 self.files_dropped.emit(files)
             e.acceptProposedAction()
@@ -320,7 +428,7 @@ class ClipGrid(QListView):
         drag.setMimeData(self.model().mimeData(indexes))
         pm = self.model().pixmap(rels[0])
         if pm:
-            drag.setPixmap(pm.scaledToHeight(120, Qt.SmoothTransformation))
+            drag.setPixmap(pm.scaledToHeight(round(120 * pm.devicePixelRatio()), Qt.SmoothTransformation))
         self.internal_drop = False
         if drag.exec(Qt.CopyAction, Qt.CopyAction) == Qt.CopyAction and not self.internal_drop:
             self.ctx.sender.log(rels)  # dropped outside the app, most likely into discord
@@ -328,3 +436,17 @@ class ClipGrid(QListView):
     def selected_rels(self) -> list[str]:
         rows = sorted(i.row() for i in self.selectionModel().selectedIndexes())
         return [self.model().rel_at(r) for r in rows]
+
+    def select_rels(self, rels: list[str], scroll: bool = True) -> None:
+        """select these clips if the view shows them, and bring the first into view."""
+        from PySide6.QtCore import QItemSelectionModel
+        m = self.model()
+        rows = [m.rels.index(r) for r in rels if r in m.rels]
+        if not rows:
+            return
+        self.selectionModel().clearSelection()
+        for row in rows:
+            self.selectionModel().select(m.index(row), QItemSelectionModel.Select)
+        self.selectionModel().setCurrentIndex(m.index(rows[0]), QItemSelectionModel.NoUpdate)
+        if scroll:
+            self.scrollTo(m.index(min(rows)))

@@ -1,3 +1,4 @@
+import mimetypes
 import os
 import shutil
 import tempfile
@@ -74,7 +75,7 @@ def dl(url: str = Query(...), quality: str = "best"):
 
     cleanup = BackgroundTask(shutil.rmtree, tmp, ignore_errors=True) if tmp else None
     if len(paths) == 1:
-        return FileResponse(paths[0], media_type="video/mp4", filename=os.path.basename(paths[0]),
+        return FileResponse(paths[0], media_type=mimetypes.guess_type(paths[0])[0] or "application/octet-stream", filename=os.path.basename(paths[0]),
                             background=cleanup)
 
     zdir = tmp or tempfile.mkdtemp(prefix="reelgrab-")

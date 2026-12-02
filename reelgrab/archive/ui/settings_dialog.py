@@ -1,9 +1,11 @@
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton, QWidget)
 
-from .. import winapp
+from .. import win32, winapp
 from ..hotkeyspec import parse_hotkey
+from . import theme
 
 
 class SettingsDialog(QDialog):
@@ -30,18 +32,48 @@ class SettingsDialog(QDialog):
         shortcuts = QPushButton("Create Desktop && Start-menu shortcuts", clicked=self._shortcuts)
         shortcuts.setEnabled(winapp.IS_WIN)
         self.error = QLabel("")
-        self.error.setStyleSheet("color: #f87171")
+        self.error.setWordWrap(True)
+        self.error.setStyleSheet(f"color: {theme.RED}")
+        self.setMinimumWidth(580)
+        if QGuiApplication.platformName() == "windows":
+            win32.style_title_bar(int(self.winId()), theme.PAGE, theme.FG, theme.PAGE)
+
+        def section(text):
+            label = QLabel(text.upper(), objectName="section")
+            label.setContentsMargins(0, 10, 0, 0)
+            return label
+
+        def note(text):
+            label = QLabel(text, objectName="muted")
+            label.setWordWrap(True)
+            return label
 
         form = QFormLayout(self)
-        form.addRow("Picker hotkey", self.hotkey)
-        form.addRow("Discord size limit", self.limit)
+        form.setContentsMargins(24, 16, 24, 20)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        def lab(text):
+            label = QLabel(text)
+            label.setMinimumHeight(34)
+            label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            return label
+
+        self.limit.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        form.addRow(section("Picking memes"))
+        form.addRow(lab("Picker hotkey"), self.hotkey)
         form.addRow("", self.paste)
-        form.addRow("Archive folder", row)
-        form.addRow("", QLabel("Changing the archive folder takes effect after a restart."))
+        form.addRow(lab("Discord size limit"), self.limit)
+        form.addRow("", note("Videos over the limit get a smaller copy for Discord. Pictures are sent as they are."))
+        form.addRow(section("Storage"))
+        form.addRow(lab("Archive folder"), row)
+        form.addRow("", note("Changing the archive folder takes effect after a restart."))
+        form.addRow(section("Windows"))
         form.addRow("", self.startup)
         form.addRow("", shortcuts)
         form.addRow(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setObjectName("primary")
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -59,7 +91,7 @@ class SettingsDialog(QDialog):
         except OSError as e:
             self.error.setText(f"Shortcuts: {e}")
             return
-        self.error.setStyleSheet("color: #4ade80")
+        self.error.setStyleSheet(f"color: {theme.GREEN}")
         self.error.setText(f"Created {len(made)} shortcut(s) – look for \"BestMemeManager\" on the Desktop and Start menu")
 
     def _save(self):
@@ -79,7 +111,7 @@ class SettingsDialog(QDialog):
             try:
                 winapp.set_startup(self.startup.isChecked())
             except OSError as e:
-                self.error.setStyleSheet("color: #f87171")
+                self.error.setStyleSheet(f"color: {theme.RED}")
                 self.error.setText(f"Startup setting: {e}")
                 self.startup.setChecked(winapp.is_startup_enabled())
                 return

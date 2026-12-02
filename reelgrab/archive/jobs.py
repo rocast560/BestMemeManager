@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from . import media
 from ..downloader import make_compatible
-from .library import Library
+from .library import Library, is_image
 from .paths import ArchivePaths
 from .sending import Sender
 from .store import Store
@@ -89,7 +89,8 @@ class Jobs(QObject):
             path = self.paths.abs(rel)
             if not path.exists() or not media.available():
                 return
-            if make_compatible(str(path)):
+            image = is_image(rel)
+            if not image and make_compatible(str(path)):
                 self.library.scan()
             c = self.store.get(rel)
             if c and c.duration is None:
@@ -99,7 +100,8 @@ class Jobs(QObject):
             if not thumb.exists():
                 media.thumbnail(path, thumb)
             self.clip_processed.emit(rel)
-            self.sender.prepare(rel)
+            if not image:
+                self.sender.prepare(rel)
         except Exception as e:
             traceback.print_exc()
             self.failed.emit(f"couldn't process {rel}: {e}")

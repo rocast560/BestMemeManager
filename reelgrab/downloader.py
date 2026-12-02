@@ -9,10 +9,11 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Callable
+from urllib.parse import urlparse
 
 from .client import BASE, IGClient
 from .dash import best_pair, parse_mpd
-from .models import Media, VideoItem
+from .models import ImageItem, Media, VideoItem
 
 ProgressFn = Callable[[int, int | None], None]
 CHUNK = 1 << 16
@@ -151,6 +152,14 @@ def make_compatible(path: str) -> bool:
     return True
 
 
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+
+def _image_ext(url: str) -> str:
+    ext = os.path.splitext(urlparse(url).path)[1].lower()
+    return ext if ext in IMAGE_EXTS else ".jpg"
+
+
 def download(
     media: Media,
     client: IGClient,
@@ -161,9 +170,10 @@ def download(
     os.makedirs(out_dir, exist_ok=True)
     stem = _safe(f"{media.username}_{media.shortcode}" if media.username else media.shortcode)
     paths = []
+    total = len(media.videos) + len(media.images)
 
     for i, item in enumerate(media.videos, start=1):
-        suffix = f"_{i}" if len(media.videos) > 1 else ""
+        suffix = f"_{i}" if total > 1 else ""
         out = os.path.join(out_dir, f"{stem}{suffix}.mp4")
         part = os.path.join(out_dir, f"{stem}{suffix}.part.mp4")  # watchers skip .part until it's finished
         plan = plan_for(item, quality)
@@ -181,6 +191,19 @@ def download(
                 mux(v, a, part)
         try:
             make_compatible(part)
+            os.replace(part, out)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+        paths.append(out)
+
+    for i, img in enumerate(media.images, start=len(media.videos) + 1):
+        suffix = f"_{i}" if total > 1 else ""
+        ext = _image_ext(img.url)
+        out = os.path.join(out_dir, f"{stem}{suffix}{ext}")
+        part = os.path.join(out_dir, f"{stem}{suffix}.part{ext}")
+        try:
+            fetch(client, img.url, part, progress)
             os.replace(part, out)
         finally:
             if os.path.exists(part):

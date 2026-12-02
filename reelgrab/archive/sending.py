@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 from . import media
+from .library import is_image
 from .paths import ArchivePaths
 from .store import Store
 
@@ -36,7 +37,7 @@ class Sender:
         return self.paths.send / self.cache_key(rel) / rel.rpartition("/")[2]
 
     def needs_shrink(self, rel: str) -> bool:
-        return self._identity(rel)[0] > self.limit_bytes
+        return not is_image(rel) and self._identity(rel)[0] > self.limit_bytes
 
     def send_path(self, rel: str) -> tuple[Path, str | None]:
         original = self.paths.abs(rel)

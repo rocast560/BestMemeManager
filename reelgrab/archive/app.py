@@ -17,6 +17,7 @@ from .paths import ArchivePaths, default_root
 from .sending import Sender
 from .settings import Settings
 from .store import Store
+from .ui import theme
 from .ui.actions import ClipActions
 from .ui.flyout import Flyout
 from .ui.icons import app_icon
@@ -56,6 +57,7 @@ class Ctx:
         self.tray: QSystemTrayIcon | None = None
         self.hotkey_win: HotkeyWindow | None = None
         self._told_tray = False
+        theme.install()
         self.actions = ClipActions(self)
         self.window = MainWindow(self)
         self.picker = Picker(self)
@@ -67,6 +69,7 @@ class Ctx:
         a.clips_changed.connect(self.window.on_clips_changed)
         a.clips_changed.connect(self.flyout.clips_changed)
         a.sent.connect(lambda rels: [self.window.grid.model().refresh_rel(r) for r in rels])
+        a.sent.connect(lambda _rels: self.window.update_counts())
         a.sent.connect(lambda rels: [self.flyout.grid.model().refresh_rel(r) for r in rels])
         a.notify.connect(self.window.notify)
         a.notify.connect(self.flyout.show_status)
@@ -81,7 +84,7 @@ class Ctx:
         if self.window.isVisible():
             self.window.notify(msg)
         elif self.tray:
-            self.tray.showMessage("reelgrab", msg, app_icon(), 4000)
+            self.tray.showMessage("BestMemeManager", msg, app_icon(), 4000)
 
     def close_to_tray(self) -> bool:
         if not (self.tray and self.tray.isVisible()):
@@ -100,6 +103,7 @@ class Ctx:
         self.sender.limit_bytes = self.settings.limit_bytes
         self.register_hotkey()
         self.jobs.process([c.rel_path for c in self.store.all()])
+        self.window.hotkey_hint.setText(self.settings.hotkey)
         self.window.grid.viewport().update()
 
     def show_window(self) -> None:
@@ -164,6 +168,7 @@ def build(paths: ArchivePaths, limit_bytes: int | None = None, process: bool = T
     ctx = Ctx(paths, settings)
     ctx.library.scan()
     ctx.window.tree.refresh(ctx.library.folders())
+    ctx.window.update_counts()
     ctx.window.refresh_grid()
     if process:
         ctx.sender.prune()  # before workers start writing into send/
@@ -239,12 +244,12 @@ def main() -> int:
     tray = QSystemTrayIcon(app_icon())
     tray.setToolTip(f"BestMemeManager – {settings.hotkey} to pick a meme")
     menu = QMenu()
-    menu.addAction("Open", ctx.show_window)
-    menu.addAction("Quick panel", lambda: ctx.flyout.popup(tray.geometry()))
-    menu.addAction("Pick a meme…", lambda: ctx.picker.popup(0))
-    menu.addAction("Settings…", ctx.open_settings)
+    menu.addAction(theme.icon("open"), "Open", ctx.show_window)
+    menu.addAction(theme.icon("latest"), "Quick panel", lambda: ctx.flyout.popup(tray.geometry()))
+    menu.addAction(theme.icon("search"), "Pick a meme…", lambda: ctx.picker.popup(0))
+    menu.addAction(theme.icon("settings"), "Settings…", ctx.open_settings)
     menu.addSeparator()
-    menu.addAction("Quit", app.quit)
+    menu.addAction(theme.icon("x"), "Quit", app.quit)
     tray.setContextMenu(menu)
     def on_tray(reason):
         if reason == QSystemTrayIcon.Trigger:  # left click: compact panel next to the icon
