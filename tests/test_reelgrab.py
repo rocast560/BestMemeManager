@@ -393,3 +393,86 @@ def test_download_mixed_post_numbers_items(monkeypatch, tmp_path):
               images=[ImageItem("https://x/i.png", 1, 1)])
     out = d.download(m, None, str(tmp_path), "progressive")
     assert [Path(p).name for p in out] == ["someone_ABC_1.mp4", "someone_ABC_2.png"]
+
+
+# ---------- photo posts with a song ----------
+
+MUSIC_PHOTO_NODE = {**PHOTO_NODE, "music_metadata": {"audio_type": "licensed_music", "music_info": {
+    "music_asset_info": {"title": "Song", "display_artist": "Artist", "duration_in_ms": 140990,
+                         "progressive_download_url": "https://scontent.xx.fbcdn.net/o1/song.m4a"},
+    "music_consumption_info": {"audio_asset_start_time_in_ms": 22050, "overlap_duration_in_ms": 90000,
+                               "should_mute_audio": False}}}}
+
+
+def test_normalize_photo_keeps_its_song():
+    m = ex.normalize(MUSIC_PHOTO_NODE, SC, "v1_api")
+    assert m.music.url.endswith("song.m4a")
+    assert (m.music.start, m.music.duration, m.music.title, m.music.artist) == (22.05, 90.0, "Song", "Artist")
+    assert m.to_dict()["music"]["start"] == 22.05
+
+
+def test_song_ignored_when_muted_or_not_a_single_photo():
+    muted = json.loads(json.dumps(MUSIC_PHOTO_NODE))
+    muted["music_metadata"]["music_info"]["music_consumption_info"]["should_mute_audio"] = True
+    assert ex.normalize(muted, SC, "t").music is None
+    carousel = {**MUSIC_PHOTO_NODE, "carousel_media": [PHOTO_NODE, PHOTO_NODE]}
+    assert ex.normalize(carousel, SC, "t").music is None
+    assert ex.normalize(PHOTO_NODE, SC, "t").music is None
+
+
+def test_download_photo_with_song_makes_one_mp4(monkeypatch, tmp_path):
+    import reelgrab.downloader as d
+    from reelgrab.models import ImageItem, Media, Music
+    fetched = []
+
+    def fake_fetch(client, url, dest, progress=None, headers=None):
+        fetched.append(url)
+        Path(dest).write_bytes(b"x")
+
+    def fake_build(photo, song, out, start, duration):
+        assert (start, duration) == (22.05, 90.0) and out.endswith(".part.mp4")
+        Path(out).write_bytes(b"mp4")
+    monkeypatch.setattr(d, "fetch", fake_fetch)
+    monkeypatch.setattr(d, "photo_with_music", fake_build)
+    monkeypatch.setattr(d, "ffmpeg_path", lambda: "ffmpeg")
+    m = Media("ABC", "someone", images=[ImageItem("https://x/i.jpg", 1, 1)],
+              music=Music("https://x/s.m4a", 22.05, 90.0))
+    assert d.download(m, None, str(tmp_path)) == [str(tmp_path / "someone_ABC.mp4")]
+    assert fetched == ["https://x/i.jpg", "https://x/s.m4a"]
+    assert [p.name for p in tmp_path.iterdir()] == ["someone_ABC.mp4"]
+
+
+def test_download_photo_falls_back_when_song_fails(monkeypatch, tmp_path):
+    import reelgrab.downloader as d
+    from reelgrab.models import ImageItem, Media, Music
+
+    def fake_fetch(client, url, dest, progress=None, headers=None):
+        if url.endswith(".m4a"):
+            raise RuntimeError("cdn returned http 403")
+        Path(dest).write_bytes(b"img")
+    monkeypatch.setattr(d, "fetch", fake_fetch)
+    monkeypatch.setattr(d, "ffmpeg_path", lambda: "ffmpeg")
+    m = Media("ABC", "someone", images=[ImageItem("https://x/i.jpg", 1, 1)], music=Music("https://x/s.m4a"))
+    assert d.download(m, None, str(tmp_path)) == [str(tmp_path / "someone_ABC.jpg")]
+    assert [p.name for p in tmp_path.iterdir()] == ["someone_ABC.jpg"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_photo_with_music_builds_phone_friendly_mp4(tmp_path):
+    from reelgrab.downloader import photo_with_music, probe_codecs
+    photo, song = tmp_path / "p.jpg", tmp_path / "s.m4a"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=107x191",
+                    "-frames:v", "1", str(photo)], check=True)  # odd size: h264 needs it rounded to even
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440",
+                    "-t", "6", "-c:a", "aac", str(song)], check=True)
+
+    def length(p):
+        return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                     "-of", "csv=p=0", str(p)], capture_output=True, text=True).stdout)
+
+    clip, tail = tmp_path / "clip.mp4", tmp_path / "tail.mp4"
+    photo_with_music(str(photo), str(song), str(clip), start=2.0, duration=3.0)
+    assert probe_codecs(str(clip)) == {"video": "h264", "audio": "aac"}
+    assert abs(length(clip) - 3.0) < 0.2
+    photo_with_music(str(photo), str(song), str(tail), start=4.0, duration=10.0)  # song ends first
+    assert abs(length(tail) - 2.0) < 0.3

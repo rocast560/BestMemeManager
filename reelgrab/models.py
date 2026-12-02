@@ -24,6 +24,16 @@ class ImageItem:
 
 
 @dataclass
+class Music:
+    """the song instagram plays over a photo post: a stretch of a longer track."""
+    url: str
+    start: float = 0.0  # seconds into the track where the post's clip begins
+    duration: float | None = None  # seconds the post plays it for
+    title: str | None = None
+    artist: str | None = None
+
+
+@dataclass
 class VideoItem:
     variants: list[VideoVariant] = field(default_factory=list)  # progressive mp4s (video+audio muxed)
     dash_manifest: str | None = None  # separate video/audio tracks, sometimes higher res
@@ -43,6 +53,7 @@ class Media:
     caption: str | None = None
     videos: list[VideoItem] = field(default_factory=list)
     images: list[ImageItem] = field(default_factory=list)  # photo posts (or photo slides of a carousel)
+    music: Music | None = None  # song on a single-photo post (instagram only sends it to logged-in clients)
     source: str = ""  # which strategy produced this
 
     def to_dict(self) -> dict:

@@ -36,7 +36,7 @@ Copy `.env.example` to `.env` (compose picks it up on its own, and the archive a
 
 | Var | What it's for |
 |-----|---------|
-| `IG_SESSIONID` | The `sessionid` cookie from a logged-in browser. Turns on the v1 API strategy and gets you past anonymous rate limits. Use a throwaway account. |
+| `IG_SESSIONID` | The `sessionid` cookie from a logged-in browser. Turns on the v1 API strategy and gets you past anonymous rate limits, and it's the only way to get the song on a photo post (saved as photo + song .mp4). Use a throwaway account. |
 | `IG_COOKIES_FILE` | Path to a Netscape `cookies.txt` instead (drop it in `./downloads` and use `/downloads/cookies.txt`). |
 | `REELGRAB_POLARIS_DOC_ID` / `REELGRAB_WEBINFO_DOC_ID` | Override the GraphQL doc IDs when Instagram rotates them. |
 | `REELGRAB_IMPERSONATE` | curl_cffi browser target (default `chrome`). |

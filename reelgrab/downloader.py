@@ -160,6 +160,41 @@ def _image_ext(url: str) -> str:
     return ext if ext in IMAGE_EXTS else ".jpg"
 
 
+def photo_with_music(image: str, song: str, out: str, start: float = 0.0, duration: float | None = None) -> None:
+    """the photo held still over `duration` seconds of the song from `start`, as an h264/aac mp4
+    so it plays with sound on phones and in discord, like the post does in the instagram app."""
+    length = ["-t", f"{duration:.3f}"] if duration else []
+    cmd = [
+        ffmpeg_path(), "-y", "-loglevel", "error",
+        "-loop", "1", "-framerate", "10", "-i", image,  # the picture never moves, so few frames are plenty
+        "-ss", f"{start:.3f}", *length, "-i", song,
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-c:a", "aac", "-b:a", "128k",
+        *length, "-shortest", "-movflags", "+faststart", out,
+    ]
+    subprocess.run(cmd, check=True, **_NO_WINDOW)
+
+
+def _download_photo_with_music(media: Media, client: IGClient, out_dir: str, stem: str,
+                               progress: ProgressFn | None) -> str:
+    out = os.path.join(out_dir, f"{stem}.mp4")
+    part = os.path.join(out_dir, f"{stem}.part.mp4")
+    with tempfile.TemporaryDirectory() as tmp:
+        photo = os.path.join(tmp, "photo" + _image_ext(media.images[0].url))
+        song = os.path.join(tmp, "song.m4a")
+        fetch(client, media.images[0].url, photo, progress)
+        fetch(client, media.music.url, song, progress)
+        try:
+            photo_with_music(photo, song, part, media.music.start, media.music.duration)
+            os.replace(part, out)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+    return out
+
+
 def download(
     media: Media,
     client: IGClient,
@@ -171,6 +206,12 @@ def download(
     stem = _safe(f"{media.username}_{media.shortcode}" if media.username else media.shortcode)
     paths = []
     total = len(media.videos) + len(media.images)
+
+    if media.music and total == 1 and media.images and ffmpeg_path():
+        try:
+            return [_download_photo_with_music(media, client, out_dir, stem, progress)]
+        except Exception as e:  # noqa: BLE001 - the photo on its own still beats no download
+            print(f"[reelgrab] couldn't add the song, saving the photo alone: {e}", file=sys.stderr)
 
     for i, item in enumerate(media.videos, start=1):
         suffix = f"_{i}" if total > 1 else ""

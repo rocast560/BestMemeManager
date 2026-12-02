@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from urllib.parse import urlparse
 
 from .client import BASE, IGClient
-from .models import ImageItem, Media, VideoItem, VideoVariant
+from .models import ImageItem, Media, Music, VideoItem, VideoVariant
 from .shortcode import parse_url, shortcode_to_pk
 
 POLARIS_DOC_ID = os.environ.get("REELGRAB_POLARIS_DOC_ID", "27130156389949648")
@@ -146,6 +146,24 @@ def _item_from_node(node: dict) -> VideoItem | None:
     )
 
 
+def _music_from_node(node: dict) -> Music | None:
+    """the song a photo post plays over itself. only logged-in responses include it."""
+    info = (node.get("music_metadata") or {}).get("music_info") or {}
+    asset = info.get("music_asset_info") or {}
+    use = info.get("music_consumption_info") or {}
+    url = asset.get("progressive_download_url") or asset.get("fast_start_progressive_download_url")
+    if not url or use.get("should_mute_audio"):
+        return None
+    length = use.get("overlap_duration_in_ms") or asset.get("duration_in_ms")
+    return Music(
+        url,
+        start=(use.get("audio_asset_start_time_in_ms") or 0) / 1000,
+        duration=length / 1000 if length else None,
+        title=asset.get("title"),
+        artist=asset.get("display_artist"),
+    )
+
+
 def normalize(node: dict, shortcode: str, source: str) -> Media:
     children = node.get("carousel_media") or [
         e.get("node", {}) for e in (node.get("edge_sidecar_to_children") or {}).get("edges", [])
@@ -170,6 +188,7 @@ def normalize(node: dict, shortcode: str, source: str) -> Media:
         caption=caption,
         videos=videos,
         images=images,
+        music=_music_from_node(node) if len(images) == 1 and not videos else None,
         source=source,
     )
 
