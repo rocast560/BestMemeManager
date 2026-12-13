@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from .paths import ArchivePaths
@@ -195,9 +196,16 @@ class Library:
         dest_dir = self.paths.abs(dest_folder)
         dest_dir.mkdir(parents=True, exist_ok=True)
         out = []
-        for src in sources:
-            dst = unique_path(dest_dir / Path(src).name)
-            shutil.copy2(src, dst)
+        for src in map(Path, sources):
+            # copied under a .part name that scans skip, so nothing ever sees half a file
+            tmp = dest_dir / f"{uuid.uuid4().hex}.part{src.suffix}"
+            try:
+                shutil.copy2(src, tmp)
+                with self.lock:
+                    dst = unique_path(dest_dir / src.name)
+                    os.replace(tmp, dst)
+            finally:
+                tmp.unlink(missing_ok=True)
             out.append(self.paths.rel(dst))
         self.scan()
         return out

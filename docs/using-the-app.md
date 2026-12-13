@@ -10,9 +10,19 @@ The app uses the `downloads/` folder, the same one the Docker downloader saves i
 
 ## The main window
 
-The sidebar has the library views at the top (Latest, Favorites, Recently sent, Inbox) and your folders under them, each with a count. The grid shows thumbnails that play when you hover over them. Paste an Instagram or TikTok link in the top box and it downloads into Inbox. Photo posts work too: a single photo saves as a .jpg, and a carousel saves every video and photo in it. If a single photo has a song on it (the music you hear in the Instagram app), it saves as an .mp4 instead: the photo held still over the same stretch of the song the post plays. Instagram only sends the song to a signed-in client, so this needs `IG_SESSIONID` or `IG_COOKIES_FILE` set (see [downloader.md](downloader.md)); without it you get the photo on its own. You can also drag mp4, jpg, png, webp and gif files in from Explorer. Drag memes onto a folder to move them; use the + next to Folders, or right-click a folder, to make, rename or delete folders.
+The sidebar has the library views at the top (Latest, Favorites, Recently sent, Inbox) and your folders under them, each with a count. The grid shows thumbnails that play when you hover over them. Paste an Instagram or TikTok link in the top box and it downloads into Inbox. Photo posts work too: a single photo saves as a .jpg, and a carousel saves every video and photo in it. If a single photo has a song on it (the music you hear in the Instagram app), it saves as an .mp4 instead: the photo held still over the same stretch of the song the post plays. Instagram only sends the song to a signed-in client, so this needs `IG_SESSIONID` or `IG_COOKIES_FILE` set (see [downloader.md](downloader.md)); without it you get the photo on its own. Drag memes onto a folder to move them; use the + next to Folders, or right-click a folder, to make, rename or delete folders.
 
 Latest shows everything, newest first, so whatever you just downloaded or dropped in is the first tile. Folders sort newest first too; switch to "A to Z" at the top right of the grid if you'd rather sort by name.
+
+### Adding your own files
+
+Drag mp4, jpg, png, webp or gif files from Explorer onto the window. The app copies them, so the originals stay where they are.
+
+- Drop on a folder in the sidebar, or anywhere while that folder is open, and they go in that folder.
+- Drop anywhere else and they go in Inbox, with a "Put in folder" button next to the confirmation. Its menu lists your folders and can make a new one.
+- If a video is still being rendered or downloaded, the app waits for it to finish and then adds it. A copy made halfway through would never play. If nothing has written to the file for 15 seconds and it's still incomplete, you get an error with a Retry button.
+
+Snipmark can send its screen recordings here too. It finds the library through `%APPDATA%\reelgrab\connect.json`, which the app writes each time it starts.
 
 ## Getting a clip into Discord
 

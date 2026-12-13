@@ -95,7 +95,30 @@ class ClipActions(QObject):
         else:
             self.notify.emit("Nothing to undo")
 
-    # ---------- menu ----------
+    # ---------- menus ----------
+
+    def fill_folder_menu(self, m: QMenu, pick, parent, inbox: bool = True) -> None:
+        """every folder and "New folder…"; pick(rel) gets the one that was chosen."""
+        from . import theme
+        if inbox:
+            m.addAction(theme.icon("inbox"), "Inbox", lambda: pick(ArchivePaths.INBOX))
+        for rel in self.ctx.library.folders():
+            if rel != ArchivePaths.INBOX:
+                m.addAction(theme.icon("folder"), "    " * rel.count("/") + rel.rpartition("/")[2],
+                            lambda r=rel: pick(r))
+
+        def make():
+            name, ok = QInputDialog.getText(parent, "New folder", "Folder name:")
+            if not ok or not name.strip():
+                return
+            try:
+                rel = self.ctx.library.mkdir("", name)
+            except (ValueError, OSError) as e:
+                self.notify.emit(f"Couldn't create folder: {e}")
+                return
+            pick(rel)
+        m.addSeparator()
+        m.addAction(theme.icon("folder-plus"), "New folder…", make)
 
     def menu(self, rels: list[str], parent) -> QMenu:
         from . import theme
@@ -105,11 +128,7 @@ class ClipActions(QObject):
         fav = all((s.get(r) and s.get(r).favorite) for r in rels)
         m.addAction(theme.icon("star"), "Unfavorite" if fav else "Favorite", lambda: self.toggle_favorite(rels))
         m.addAction(theme.icon("tag"), "Tags…", lambda: self.edit_tags(rels, parent))
-        move = m.addMenu(theme.icon("folder"), "Move to")
-        for rel in [ArchivePaths.INBOX] + [f for f in self.ctx.library.folders() if f != ArchivePaths.INBOX]:
-            label = "Inbox" if rel == ArchivePaths.INBOX else "    " * rel.count("/") + rel.rpartition("/")[2]
-            move.addAction(theme.icon("inbox" if rel == ArchivePaths.INBOX else "folder"), label,
-                           lambda r=rel: self.move(rels, r))
+        self.fill_folder_menu(m.addMenu(theme.icon("folder"), "Move to"), lambda dest: self.move(rels, dest), parent)
         m.addSeparator()
         m.addAction(theme.icon("trash", theme.RED), "Delete", lambda: self.trash(rels))
         return m

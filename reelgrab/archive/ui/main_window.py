@@ -3,17 +3,19 @@
 
 import os
 import subprocess
+import uuid
 from collections import Counter
 
-from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
                                QMenu, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from .. import media, win32
-from ..library import display_name, is_image
+from ..library import display_name, is_clip_name, is_image
+from ..sending import dropped_files
 from . import theme
-from .grid import ClipGrid
+from .grid import ClipGrid, accept_copy
 from .icons import app_icon
 from .tree import FAVORITES, INBOX, LATEST, RECENT, VIRTUAL, FolderTree
 
@@ -187,6 +189,10 @@ class MainWindow(QMainWindow):
         if QGuiApplication.platformName() == "windows":
             win32.style_title_bar(int(self.winId()), theme.PAGE, theme.FG, theme.PAGE)
 
+        self.setAcceptDrops(True)
+        for box in (self.link, self.search):
+            box.installEventFilter(self)
+
         self._wire()
         self._actions()
 
@@ -210,6 +216,9 @@ class MainWindow(QMainWindow):
         c.jobs.download_started.connect(self._dl_started)
         c.jobs.download_done.connect(self._dl_done)
         c.jobs.download_failed.connect(self._dl_failed)
+        c.jobs.import_waiting.connect(self._import_waiting)
+        c.jobs.import_done.connect(self._imported)
+        c.jobs.import_failed.connect(self._dl_failed)
         c.jobs.failed.connect(self.notify)
         c.jobs.busy.connect(self._set_busy)
 
@@ -408,15 +417,50 @@ class MainWindow(QMainWindow):
         return INBOX if key in VIRTUAL else key
 
     def _import_to(self, files, dest: str):
-        try:
-            rels = self.ctx.library.import_files(files, dest)
-        except OSError as e:
-            self.notify(f"Import failed: {e}")
-            return
+        ready, skipped = [], []
+        for f in files:
+            if not (is_clip_name(f.name) and f.is_file()):
+                skipped.append(f.name)
+            elif self.ctx.jobs.ready(f):
+                ready.append(f)
+            else:  # still rendering or downloading: a copy made now would never play
+                self.ctx.jobs.import_when_ready(f, dest)
+        if ready:
+            try:
+                rels = self.ctx.library.import_files(ready, dest)
+            except OSError as e:
+                self.notify(f"Import failed: {e}")
+                return
+            self._imported(uuid.uuid4().hex, rels)
+            self.grid.select_rels(rels)
+        if skipped:
+            more = f" and {len(skipped) - 1} more" if len(skipped) > 1 else ""
+            self.notify(f"Can't add {skipped[0]}{more}. Drop mp4 videos, or jpg, png, webp and gif pictures.")
+
+    def _imported(self, job_id: str, rels: list):
         self.rescan()
         self.ctx.jobs.process(rels)
-        self.grid.select_rels(rels)
-        self.notify(f"Added {plural(len(rels))} to {self.tree.title(dest) if dest == INBOX else dest}")
+        dest = rels[0].rpartition("/")[0]
+        what = display_name(rels[0]) if len(rels) == 1 else plural(len(rels))
+        text = f"Added {what} to {self.tree.title(dest)}"
+        self.notify(text)
+        if dest == INBOX or job_id in self._dl_items:
+            self._dl_row(job_id, "check", theme.GREEN, text, show=lambda: self._show_new(rels, job_id),
+                         move=rels if dest == INBOX else None)
+            QTimer.singleShot(20000, lambda: self._remove_dl(job_id))
+
+    def _import_waiting(self, job_id: str, name: str):
+        self._dl_row(job_id, "loader", theme.ACCENT_TEXT, f"Waiting for {name} to finish saving…",
+                     cancel=lambda: self.ctx.jobs.cancel_import(job_id))
+
+    def _pick_folder(self, button: QToolButton, job_id: str, rels: list):
+        m = QMenu(self)
+        self.ctx.actions.fill_folder_menu(m, lambda dest: self._file_away(job_id, rels, dest), self, inbox=False)
+        m.exec(button.mapToGlobal(QPoint(0, button.height())))
+
+    def _file_away(self, job_id: str, rels: list, dest: str):
+        self._remove_dl(job_id)
+        self._move_to(rels, dest)
 
     def _new_folder(self, parent: str):
         name, ok = QInputDialog.getText(self, "New folder", "Folder name:")
@@ -445,18 +489,15 @@ class MainWindow(QMainWindow):
         m = QMenu(self)
         for a in (self.a_copy, self.a_open, self.a_show, None, self.a_fav, self.a_tags, self.a_rename):
             m.addSeparator() if a is None else m.addAction(a)
-        move = m.addMenu(theme.icon("folder"), "Move to")
-        for rel in [INBOX] + [f for f in self.ctx.library.folders() if f != INBOX]:
-            label = "Inbox" if rel == INBOX else "    " * rel.count("/") + rel.rpartition("/")[2]
-            move.addAction(theme.icon("inbox" if rel == INBOX else "folder"), label,
-                           lambda r=rel: self._move_to(self.grid.selected_rels(), r))
+        self.ctx.actions.fill_folder_menu(m.addMenu(theme.icon("folder"), "Move to"),
+                                          lambda dest: self._move_to(self.grid.selected_rels(), dest), self)
         m.addSeparator()
         m.addAction(self.a_delete)
         m.exec(self.grid.viewport().mapToGlobal(pos))
         self.a_open.setVisible(True)
         self.a_rename.setVisible(True)
 
-    # ---------- downloads ----------
+    # ---------- downloads and imports ----------
 
     def _download(self):
         url = self.link.text().strip()
@@ -466,7 +507,8 @@ class MainWindow(QMainWindow):
         self.link.clear()
         self.ctx.jobs.download(url)
 
-    def _dl_row(self, job_id: str, icon: str, color: str, text: str, tip: str = "", retry=None, show=None):
+    def _dl_row(self, job_id: str, icon: str, color: str, text: str, tip: str = "", retry=None, show=None,
+                move: list | None = None, cancel=None):
         w = QWidget()
         w.setFixedHeight(36)
         old = self._dl_items.get(job_id)
@@ -495,6 +537,9 @@ class MainWindow(QMainWindow):
                 b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             b.clicked.connect(fn)
             row.addWidget(b)
+            return b
+        if move:
+            put = tool("folder", "Move it to a folder", lambda: self._pick_folder(put, job_id, move), "Put in folder")
         if show:
             tool("latest", "Show it", show, "Show")
         if retry:
@@ -504,6 +549,11 @@ class MainWindow(QMainWindow):
             tool("retry", "Try again", do_retry, "Retry")
         if retry or show:
             tool("x", "Dismiss", lambda: self._remove_dl(job_id))
+        if cancel:
+            def do_cancel():
+                cancel()
+                self._remove_dl(job_id)
+            tool("x", "Cancel", do_cancel)
         self.dl_card.setVisible(True)
 
     def _remove_dl(self, job_id: str):
@@ -538,6 +588,27 @@ class MainWindow(QMainWindow):
     def _dl_failed(self, job_id: str, msg: str, retry):
         first = msg.strip().splitlines()[0][:200] if msg.strip() else "Download failed"
         self._dl_row(job_id, "alert", theme.RED, first, msg.strip(), retry)
+
+    # ---------- files dropped outside the grid and sidebar ----------
+
+    def dragEnterEvent(self, e):
+        if dropped_files(e.mimeData()):
+            accept_copy(e)
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, e):
+        files = dropped_files(e.mimeData())
+        if files:
+            accept_copy(e)
+            self._import_to(files, self._drop_folder())
+
+    def eventFilter(self, obj, e):
+        # a text box would type a dropped file in as a file:/// address; pass it on to the window
+        if e.type() == QEvent.DragEnter and dropped_files(e.mimeData()):
+            e.ignore()
+            return True
+        return super().eventFilter(obj, e)
 
     # ---------- window ----------
 

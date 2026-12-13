@@ -1,6 +1,7 @@
 """entry point for the BestMemeManager desktop app (windows)."""
 
 import getpass
+import json
 import os
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ from .jobs import Jobs
 from .library import Library
 from .paths import ArchivePaths, default_root
 from .sending import Sender
-from .settings import Settings
+from .settings import Settings, settings_file
 from .store import Store
 from .ui import theme
 from .ui.actions import ClipActions
@@ -200,6 +201,19 @@ def _log_to_file(paths: ArchivePaths) -> None:
         sys.stderr = sys.stderr or f
 
 
+def publish_location(paths: ArchivePaths, pipe: str) -> None:
+    """tells other apps on this pc (snipmark) where to put a file so it shows up here, and which
+    pipe opens the window. they copy into the inbox under a .part name, then rename."""
+    f = settings_file().with_name("connect.json")
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name("connect.json.tmp")
+        tmp.write_text(json.dumps({"inbox": str(paths.inbox), "pipe": pipe}), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass  # only the connection is lost, the app itself is fine
+
+
 def _single_instance(name: str) -> QLocalServer | None:
     sock = QLocalSocket()
     sock.connectToServer(name)
@@ -225,7 +239,8 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
 
-    server = _single_instance(f"reelgrab-archive-{getpass.getuser()}")
+    pipe = f"reelgrab-archive-{getpass.getuser()}"
+    server = _single_instance(pipe)
     if server is None:
         return 0
 
@@ -234,6 +249,7 @@ def main() -> int:
     paths.ensure()
     _log_to_file(paths)
     ctx = build(paths, settings=settings)
+    publish_location(paths, pipe)
 
     def on_connection():
         conn = server.nextPendingConnection()

@@ -1,4 +1,5 @@
-"""the few win32 calls qt doesn't cover: global hotkey, focus juggling and a synthetic ctrl+v.
+"""the few win32 calls qt doesn't cover: global hotkey, focus juggling, a synthetic ctrl+v and
+spotting files another program is still writing.
 everything is a harmless no-op on other platforms."""
 
 import sys
@@ -16,6 +17,14 @@ if IS_WIN:
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.IsWindow.argtypes = [wintypes.HWND]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_DELETE, OPEN_EXISTING = 0x80000000, 1, 4, 3
+    INVALID_HANDLE, ERROR_SHARING_VIOLATION = ctypes.c_void_p(-1).value, 32
 
     INPUT_KEYBOARD, KEYEVENTF_KEYUP = 1, 2
     VK_CONTROL, VK_SHIFT, VK_MENU, VK_V = 0x11, 0x10, 0x12, 0x56
@@ -41,6 +50,18 @@ def register_hotkey(hwnd: int, hk_id: int, mods: int, vk: int) -> bool:
 def unregister_hotkey(hwnd: int, hk_id: int) -> None:
     if IS_WIN:
         user32.UnregisterHotKey(hwnd, hk_id)
+
+
+def being_written(path) -> bool:
+    """True while another program has the file open for writing, like a render in progress."""
+    if not IS_WIN:
+        return False
+    # asking for "nobody else may write" is refused when somebody already is
+    h = kernel32.CreateFileW(str(path), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, None, OPEN_EXISTING, 0, None)
+    if h == INVALID_HANDLE:
+        return ctypes.get_last_error() == ERROR_SHARING_VIOLATION
+    kernel32.CloseHandle(h)
+    return False
 
 
 def foreground_window() -> int:

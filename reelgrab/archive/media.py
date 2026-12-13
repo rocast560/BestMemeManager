@@ -2,6 +2,7 @@
 
 import json
 import os
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+_MP4_BOXES = (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"styp", b"uuid")
 
 
 def available() -> bool:
@@ -23,6 +25,35 @@ def available() -> bool:
 def _run(cmd: list, **kw) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", creationflags=_NO_WINDOW, **kw)
+
+
+def is_complete(path: Path) -> bool:
+    """False for an mp4 that's still being rendered or downloaded. an mp4 is a row of boxes, and a
+    finished one has its index (moov) and all of its frames (mdat). needs no ffmpeg."""
+    size = os.path.getsize(path)
+    if Path(path).suffix.lower() != ".mp4":
+        return size > 0
+    moov = False
+    with open(path, "rb") as f:
+        pos = 0
+        while pos + 8 <= size:
+            f.seek(pos)
+            n, kind = struct.unpack(">I4s", f.read(8))
+            if pos == 0 and kind not in _MP4_BOXES:
+                return True  # another format named .mp4: can't tell, and make_compatible converts it
+            if kind == b"moof":
+                return moov  # fragmented (obs): plays up to wherever it stops
+            if n == 1:  # 64-bit size
+                n = int.from_bytes(f.read(8), "big")
+            elif n == 0:  # runs to the end of the file
+                n = size - pos
+            if n < 8:
+                break
+            if pos + n > size and kind in (b"moov", b"mdat"):
+                return False
+            moov = moov or kind == b"moov"
+            pos += n
+    return moov
 
 
 @dataclass

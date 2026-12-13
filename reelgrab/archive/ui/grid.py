@@ -1,13 +1,11 @@
 """thumbnail grid: model, tile painter, hover preview and drag-out."""
 
-from pathlib import Path
-
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListView, QStyle, QStyledItemDelegate
 
-from ..library import display_name, is_clip_name, is_image, media_ext
-from ..sending import RELS_MIME, make_mime
+from ..library import display_name, is_image, media_ext
+from ..sending import RELS_MIME, dropped_files, make_mime
 from ..store import Clip
 from . import theme
 
@@ -33,6 +31,12 @@ def fmt_size(n: int) -> str:
 
 def kind_label(rel: str) -> str:
     return "GIF" if media_ext(rel) == ".gif" else "Photo"
+
+
+def accept_copy(e) -> None:
+    """take a drop as a copy. accepting a move (shift held) would have explorer delete the original."""
+    e.setDropAction(Qt.CopyAction)
+    e.accept()
 
 
 def image_rect(tile: QRect, size: dict) -> QRect:
@@ -390,29 +394,23 @@ class ClipGrid(QListView):
 
     # ---------- external drops (import) ----------
 
-    def _external(self, e) -> bool:
-        md = e.mimeData()
-        return md.hasUrls() and not md.hasFormat(RELS_MIME)
-
     def dragEnterEvent(self, e):
-        if self._external(e):
-            e.acceptProposedAction()
+        if dropped_files(e.mimeData()):
+            accept_copy(e)
         else:
             super().dragEnterEvent(e)
 
     def dragMoveEvent(self, e):
-        if self._external(e):
-            e.acceptProposedAction()
+        if dropped_files(e.mimeData()):
+            accept_copy(e)
         else:
             e.ignore()
 
     def dropEvent(self, e):
-        if self._external(e):
-            files = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
-            files = [f for f in files if is_clip_name(f.name) and f.is_file()]
-            if files:
-                self.files_dropped.emit(files)
-            e.acceptProposedAction()
+        files = dropped_files(e.mimeData())
+        if files:
+            accept_copy(e)
+            self.files_dropped.emit(files)
         else:
             e.ignore()
 

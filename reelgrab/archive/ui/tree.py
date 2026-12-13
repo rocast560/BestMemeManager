@@ -1,16 +1,13 @@
 """left rail: the library views (latest, favorites, recently sent, inbox) and the real folders,
 with counts. also a drop target for moves and imports."""
 
-from pathlib import Path
-
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QMenu, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget)
 
-from ..library import is_clip_name
 from ..paths import ArchivePaths
-from ..sending import RELS_MIME
+from ..sending import RELS_MIME, dropped_files
 from . import theme
 
 LATEST, FAVORITES, RECENT, INBOX = "@latest", "@favorites", "@recent", ArchivePaths.INBOX
@@ -226,7 +223,7 @@ class FolderTree(QTreeWidget):
         return INBOX if key in VIRTUAL else key
 
     def dragEnterEvent(self, e):
-        if e.mimeData().hasFormat(RELS_MIME) or e.mimeData().hasUrls():
+        if e.mimeData().hasFormat(RELS_MIME) or dropped_files(e.mimeData()):
             e.acceptProposedAction()
         else:
             e.ignore()
@@ -250,10 +247,7 @@ class FolderTree(QTreeWidget):
             rels = bytes(md.data(RELS_MIME)).decode("utf-8").split("\n")
             self.clips_dropped.emit([r for r in rels if r], dest)
         else:
-            files = [Path(u.toLocalFile()) for u in md.urls() if u.isLocalFile()]
-            files = [f for f in files if is_clip_name(f.name) and f.is_file()]
-            if files:
-                self.files_dropped.emit(files, dest)
+            self.files_dropped.emit(dropped_files(md), dest)
         e.setDropAction(Qt.CopyAction)
         e.accept()
 

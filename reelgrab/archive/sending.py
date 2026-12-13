@@ -92,6 +92,13 @@ def make_mime(paths: list[Path], rels: list[str] | None = None):
     return mime
 
 
+def dropped_files(mime) -> list[Path]:
+    """the files another program is dropping on us. empty for our own drags and for web links."""
+    if mime.hasFormat(RELS_MIME):
+        return []
+    return [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
+
+
 def copy_to_clipboard(paths: list[Path]) -> None:
     from PySide6.QtGui import QGuiApplication
     QGuiApplication.clipboard().setMimeData(make_mime(paths))
