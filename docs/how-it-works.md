@@ -33,6 +33,12 @@ This follows what yt-dlp does as of 2026 (`tiktok.py`).
 - The CDN returns 403 unless the request has `Referer: https://www.tiktok.com/` and the cookies the page set, so each video carries its own headers and reuses the page's session.
 - Sometimes TikTok answers with a bot check instead of the page: a base64 challenge where you find the number whose SHA-256 matches. `solve_waf()` works it out, sets the cookie, and fetches the page again.
 
+## YouTube
+
+Only the Windows app does YouTube, through yt-dlp (`youtube.py`). It asks for H.264 first and then the best size up to 1080p, because that plays on phones and in the editor without converting. yt-dlp runs YouTube's own player script in Node or Deno to unlock the download links. The video is put together in `.reelgrab/` and moved into the library once it's whole.
+
+The editor (`archive/ui/editor.py`) re-encodes the pieces it saves (CRF 18), since copying the stream could only cut on keyframes, which can be seconds apart. The timeline's pictures are one ffmpeg call that tiles 60 frames into a single jpg; for videos over a minute it decodes keyframes only.
+
 ## Layout
 
 ```
@@ -41,6 +47,7 @@ reelgrab/
   client.py      curl_cffi session, csrf + lsd bootstrap, cookies
   extractor.py   the 5 instagram strategies, and the tiktok hand-off
   tiktok.py      tiktok links, page parsing, encode choice, bot check
+  youtube.py     youtube links, through yt-dlp (app only)
   dash.py        MPD parsing, best video/audio pick
   downloader.py  quality plan, streaming download, ffmpeg mux + H.264 conversion
   cli.py         the `reelgrab` command
@@ -49,10 +56,10 @@ reelgrab/
   archive/       the Windows meme app (PySide6)
     store.py       sqlite: tags, favorites, send history
     library.py     folders, moves, trash, undo
-    media.py       thumbnails and shrinking under the size limit
+    media.py       thumbnails, cutting clips and shrinking under the size limit
     sending.py     picks the file Discord gets, puts it on the clipboard
     winapp.py      shortcuts and launch at startup
-    ui/            main window, tray panel, hotkey picker
+    ui/            main window, clip editor, tray panel, hotkey picker
 tests/           offline tests (mocked instagram, a saved tiktok page) + opt-in live tests
 docs/            these notes, plus the design specs and plans the app was built from
 ```

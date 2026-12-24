@@ -63,10 +63,13 @@ class Ctx:
         self.window = MainWindow(self)
         self.picker = Picker(self)
         self.flyout = Flyout(self)
+        self._editor = None
         a = self.actions
-        a.before_file_op += [lambda: self.window.grid._stop_preview(), lambda: self.flyout.grid._stop_preview()]
+        a.before_file_op += [lambda: self.window.grid._stop_preview(), lambda: self.flyout.grid._stop_preview(),
+                             lambda: self._editor and self._editor.release()]
         a.files_changed.connect(self.window.rescan)
         a.files_changed.connect(self.flyout.files_changed)
+        a.files_changed.connect(lambda: self._editor and self._editor.files_changed())
         a.clips_changed.connect(self.window.on_clips_changed)
         a.clips_changed.connect(self.flyout.clips_changed)
         a.sent.connect(lambda rels: [self.window.grid.model().refresh_rel(r) for r in rels])
@@ -106,6 +109,13 @@ class Ctx:
         self.jobs.process([c.rel_path for c in self.store.all()])
         self.window.hotkey_hint.setText(self.settings.hotkey)
         self.window.grid.viewport().update()
+
+    def open_editor(self, rel: str) -> None:
+        if self._editor is None:  # loads qt's video player, so not before it's needed
+            from .ui.editor import Editor
+            self._editor = Editor(self)
+        self.window.grid._stop_preview()
+        self._editor.open(rel)
 
     def show_window(self) -> None:
         self.window.showNormal()
@@ -151,6 +161,8 @@ class Ctx:
 
     def shutdown(self) -> None:
         self._poll.stop()
+        if self._editor:
+            self._editor.close()
         self.jobs.shutdown()
         if self.hotkey_win is not None:
             win32.unregister_hotkey(self.hotkey_win.hwnd, HOTKEY_ID)

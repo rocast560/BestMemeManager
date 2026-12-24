@@ -13,20 +13,22 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QInputDialog, 
 
 from .. import media, win32
 from ..library import display_name, is_clip_name, is_image
+from ..paths import ArchivePaths
 from ..sending import dropped_files
+from ...youtube import is_youtube_url
 from . import theme
 from .grid import ClipGrid, accept_copy
 from .icons import app_icon
 from .tree import FAVORITES, INBOX, LATEST, RECENT, VIRTUAL, FolderTree
 
 EMPTY = {
-    LATEST: ("Nothing here yet", "Paste an Instagram or TikTok link above, or drop videos and pictures here."),
+    LATEST: ("Nothing here yet", "Paste an Instagram, TikTok or YouTube link above, or drop videos and pictures here."),
     FAVORITES: ("No favorites yet", "Select a meme and press F to star it."),
     RECENT: ("Nothing sent yet", "Copy a meme with Ctrl+C, or drag it into Discord."),
     "search": ("No matches", "Try another name, tag or folder."),
     "folder": ("This folder is empty", "Drop videos and pictures here, or drag memes onto it in the sidebar."),
 }
-IDLE_HINT = "Ctrl+C copies for Discord  ·  F favorite  ·  T tags  ·  F2 rename"
+IDLE_HINT = "Ctrl+C copies for Discord  ·  E edit  ·  F favorite  ·  T tags  ·  F2 rename"
 
 
 def card(name: str = "card") -> QFrame:
@@ -80,7 +82,7 @@ class MainWindow(QMainWindow):
         bl = QHBoxLayout(bar)
         bl.setContentsMargins(10, 10, 10, 10)
         bl.setSpacing(8)
-        self.link = QLineEdit(objectName="hero", placeholderText="Paste an Instagram or TikTok link and press Enter")
+        self.link = QLineEdit(objectName="hero", placeholderText="Paste an Instagram, TikTok or YouTube link and press Enter")
         self.link.addAction(theme.icon("link", theme.MUTED), QLineEdit.LeadingPosition)
         self.link.returnPressed.connect(self._download)
         dl = QPushButton(" Download", objectName="primary", clicked=self._download)
@@ -214,6 +216,7 @@ class MainWindow(QMainWindow):
         self.grid.customContextMenuRequested.connect(self._grid_menu)
         c.jobs.clip_processed.connect(self.grid.model().refresh_rel)
         c.jobs.download_started.connect(self._dl_started)
+        c.jobs.download_progress.connect(self._dl_progress)
         c.jobs.download_done.connect(self._dl_done)
         c.jobs.download_failed.connect(self._dl_failed)
         c.jobs.import_waiting.connect(self._import_waiting)
@@ -234,12 +237,13 @@ class MainWindow(QMainWindow):
             return a
         self.a_copy = act("Copy for Discord", ["Ctrl+C"], self.copy_selected, "copy")
         self.a_open = act("Open", ["Return", "Enter"], self._open, "play")
+        self.a_edit = act("Edit clip…", ["E"], self._edit_clip, "scissors")
         self.a_show = act("Show in Explorer", [], self._show_in_explorer, "explorer")
         self.a_fav = act("Favorite", ["F"], self._toggle_fav, "star")
         self.a_tags = act("Tags…", ["T"], self._edit_tags, "tag")
         self.a_rename = act("Rename", ["F2"], lambda: self._rename(self._one()), "pencil")
         self.a_delete = act("Delete", ["Del"], lambda: self._trash(self.grid.selected_rels()), "trash", theme.RED)
-        for a in (self.a_open, self.a_show, self.a_fav, self.a_tags, self.a_rename, self.a_delete):
+        for a in (self.a_open, self.a_edit, self.a_show, self.a_fav, self.a_tags, self.a_rename, self.a_delete):
             a.setShortcutVisibleInContextMenu(True)
         self.a_copy.setShortcutVisibleInContextMenu(True)
         undo = QAction("Undo", self, shortcut=QKeySequence("Ctrl+Z"), triggered=self._undo)
@@ -371,6 +375,13 @@ class MainWindow(QMainWindow):
         if rel:
             os.startfile(self.ctx.paths.abs(rel))
 
+    def _edit_clip(self):
+        rel = self._one()
+        if rel and is_image(rel):
+            self.notify("Only videos can be edited")
+        elif rel:
+            self.ctx.open_editor(rel)
+
     def _show_in_explorer(self):
         rel = self._one()
         if rel:
@@ -392,6 +403,7 @@ class MainWindow(QMainWindow):
         text, ok = QInputDialog.getText(self, "Rename", "New name:", text=shown)
         if not ok or not text.strip() or text.strip() == shown:
             return
+        self.ctx.actions.release()  # again: the editor may have the file open
         try:
             new = self.ctx.library.rename(rel, text)
         except (ValueError, OSError) as e:
@@ -451,7 +463,7 @@ class MainWindow(QMainWindow):
 
     def _import_waiting(self, job_id: str, name: str):
         self._dl_row(job_id, "loader", theme.ACCENT_TEXT, f"Waiting for {name} to finish saving…",
-                     cancel=lambda: self.ctx.jobs.cancel_import(job_id))
+                     cancel=lambda: self.ctx.jobs.cancel(job_id))
 
     def _pick_folder(self, button: QToolButton, job_id: str, rels: list):
         m = QMenu(self)
@@ -486,8 +498,9 @@ class MainWindow(QMainWindow):
         self.a_fav.setText("Unfavorite" if all_fav else "Favorite")
         self.a_open.setVisible(len(rels) == 1)
         self.a_rename.setVisible(len(rels) == 1)
+        self.a_edit.setVisible(len(rels) == 1 and not is_image(rels[0]))
         m = QMenu(self)
-        for a in (self.a_copy, self.a_open, self.a_show, None, self.a_fav, self.a_tags, self.a_rename):
+        for a in (self.a_copy, self.a_edit, self.a_open, self.a_show, None, self.a_fav, self.a_tags, self.a_rename):
             m.addSeparator() if a is None else m.addAction(a)
         self.ctx.actions.fill_folder_menu(m.addMenu(theme.icon("folder"), "Move to"),
                                           lambda dest: self._move_to(self.grid.selected_rels(), dest), self)
@@ -495,6 +508,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_delete)
         m.exec(self.grid.viewport().mapToGlobal(pos))
         self.a_open.setVisible(True)
+        self.a_edit.setVisible(True)
         self.a_rename.setVisible(True)
 
     # ---------- downloads and imports ----------
@@ -508,7 +522,7 @@ class MainWindow(QMainWindow):
         self.ctx.jobs.download(url)
 
     def _dl_row(self, job_id: str, icon: str, color: str, text: str, tip: str = "", retry=None, show=None,
-                move: list | None = None, cancel=None):
+                move: list | None = None, cancel=None, edit=None):
         w = QWidget()
         w.setFixedHeight(36)
         old = self._dl_items.get(job_id)
@@ -528,6 +542,7 @@ class MainWindow(QMainWindow):
         label.setToolTip(tip or text)
         label.setMinimumWidth(80)
         row.addWidget(label, 1)
+        w.label = label
 
         def tool(icon_name, tip_text, fn, text_label=""):
             b = QToolButton(objectName="ghost", toolTip=tip_text)
@@ -540,6 +555,8 @@ class MainWindow(QMainWindow):
             return b
         if move:
             put = tool("folder", "Move it to a folder", lambda: self._pick_folder(put, job_id, move), "Put in folder")
+        if edit:
+            tool("scissors", "Cut a clip out of it", edit, "Edit clip")
         if show:
             tool("latest", "Show it", show, "Show")
         if retry:
@@ -569,15 +586,28 @@ class MainWindow(QMainWindow):
         return u if len(u) <= 60 else u[:57] + "…"
 
     def _dl_started(self, job_id: str, url: str):
-        self._dl_row(job_id, "loader", theme.ACCENT_TEXT, f"Downloading {self._short_url(url)}…", url)
+        youtube = is_youtube_url(url)
+        self._dl_row(job_id, "loader", theme.ACCENT_TEXT, f"Downloading {'YouTube video' if youtube else self._short_url(url)}…",
+                     url, cancel=(lambda: self.ctx.jobs.cancel(job_id)) if youtube else None)
+
+    def _dl_progress(self, job_id: str, pct: int):
+        w = self._dl_items.get(job_id)
+        if w is not None:
+            w.label.setText(f"Downloading YouTube video… {pct}%")
 
     def _dl_done(self, job_id: str, rels: list):
+        folder = rels[0].rpartition("/")[0]
+        from_youtube = folder == ArchivePaths.YOUTUBE
         kinds = {"photo" if is_image(r) else "video" for r in rels}
         what = plural(len(rels), kinds.pop() if len(kinds) == 1 else "file")
-        self._dl_row(job_id, "check", theme.GREEN, f"Saved {what} to Inbox", show=lambda: self._show_new(rels, job_id))
+        self._dl_row(job_id, "check", theme.GREEN, f"Saved {what} to {self.tree.title(folder)}",
+                     show=lambda: self._show_new(rels, job_id),
+                     edit=(lambda: self.ctx.open_editor(rels[0])) if from_youtube else None)
         QTimer.singleShot(8000, lambda: self._remove_dl(job_id))
         self.rescan()
         self.grid.select_rels(rels)
+        if from_youtube and self.isActiveWindow():  # it was fetched to be cut; don't pop up over another app
+            self.ctx.open_editor(rels[0])
 
     def _show_new(self, rels: list, job_id: str):
         self._remove_dl(job_id)

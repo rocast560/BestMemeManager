@@ -13,6 +13,7 @@ def default_root(settings_root: str | None = None) -> Path:
 
 class ArchivePaths:
     INBOX = "_inbox"
+    YOUTUBE = "YouTube"  # full videos to cut clips from, kept apart from the memes
     DATA = ".reelgrab"
 
     def __init__(self, root: Path | str):

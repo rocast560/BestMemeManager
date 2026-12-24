@@ -57,7 +57,7 @@ def unique_path(dest: Path) -> Path:
         n += 1
 
 
-def _check_name(name: str) -> str:
+def check_name(name: str) -> str:
     name = name.strip()
     if not name or name in (".", "..") or BAD_CHARS & set(name):
         raise ValueError(f"invalid name: {name!r}")
@@ -155,13 +155,13 @@ class Library:
                 self._undo.append(done)
 
     def mkdir(self, parent: str, name: str) -> str:
-        p = unique_path(self.paths.abs(_join(parent, _check_name(name))))
+        p = unique_path(self.paths.abs(_join(parent, check_name(name))))
         p.mkdir(parents=True)
         return self.paths.rel(p)
 
     def rename(self, rel: str, new_name: str) -> str:
         src = self.paths.abs(rel)
-        name = _check_name(new_name)
+        name = check_name(new_name)
         if src.is_file():
             own = media_ext(src.name) or VIDEO_EXT
             if not name.lower().endswith(own):

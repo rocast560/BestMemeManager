@@ -3,6 +3,7 @@
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QInputDialog, QMenu
 
+from ..library import is_image
 from ..paths import ArchivePaths
 from ..sending import copy_to_clipboard
 
@@ -18,7 +19,7 @@ class ClipActions(QObject):
         self.ctx = ctx
         self.before_file_op: list = []  # e.g. stop hover previews, which hold files open on windows
 
-    def _release(self) -> None:
+    def release(self) -> None:
         for fn in self.before_file_op:
             fn()
 
@@ -65,7 +66,7 @@ class ClipActions(QObject):
     def move(self, rels: list[str], dest: str) -> None:
         if not rels:
             return
-        self._release()
+        self.release()
         try:
             self.ctx.library.move(rels, dest)
         except (ValueError, OSError) as e:
@@ -78,7 +79,7 @@ class ClipActions(QObject):
         rels = [r for r in rels if r and r != ArchivePaths.INBOX]
         if not rels:
             return
-        self._release()
+        self.release()
         try:
             self.ctx.library.trash(rels)
         except OSError as e:
@@ -88,7 +89,7 @@ class ClipActions(QObject):
         self.notify.emit(f"Moved {len(rels)} item(s) to trash – Ctrl+Z to undo")
 
     def undo(self) -> None:
-        self._release()
+        self.release()
         if self.ctx.library.undo():
             self.files_changed.emit()
             self.notify.emit("Undone")
@@ -124,6 +125,8 @@ class ClipActions(QObject):
         from . import theme
         m = QMenu(parent)
         m.addAction(theme.icon("copy"), "Copy for Discord", lambda: self.copy(rels))
+        if len(rels) == 1 and not is_image(rels[0]):
+            m.addAction(theme.icon("scissors"), "Edit clip…", lambda: self.ctx.open_editor(rels[0]))
         s = self.ctx.store
         fav = all((s.get(r) and s.get(r).favorite) for r in rels)
         m.addAction(theme.icon("star"), "Unfavorite" if fav else "Favorite", lambda: self.toggle_favorite(rels))

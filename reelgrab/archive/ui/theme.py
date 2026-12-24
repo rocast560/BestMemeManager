@@ -99,6 +99,8 @@ QPushButton#seg {{
 }}
 QPushButton#seg:hover {{ color: {FG}; }}
 QPushButton#seg:checked {{ background: {HOVER}; color: {WHITE}; }}
+QPushButton#chip {{ min-height: 26px; padding: 0 10px; font-size: 13px; color: {FG2}; }}
+QPushButton#chip:checked {{ background: {ACCENT_SOFT}; border-color: {ACCENT_HOVER}; color: {WHITE}; }}
 QFrame#segbox {{ background: {PAGE}; border-radius: {RADIUS}px; }}
 
 QTabBar {{ qproperty-drawBase: 0; }}
@@ -200,6 +202,12 @@ _ICONS = {
     "trash": '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
     "explorer": '<path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
     "play": '<path d="M7 4v16l13-8z"/>',
+    "pause": '<path d="M8 5v14M16 5v14"/>',
+    "scissors": '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/>',
+    "mark-in": '<path d="M10 4H6v16h4"/><path d="M20 12h-8M15 9l-3 3 3 3"/>',
+    "mark-out": '<path d="M14 4h4v16h-4"/><path d="M4 12h8M9 9l3 3-3 3"/>',
+    "volume": '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+    "mute": '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
     "chevron-right": '<path d="m9 18 6-6-6-6"/>',
     "chevron-down": '<path d="m6 9 6 6 6-6"/>',
 }

@@ -4,7 +4,7 @@
 
 Paste an Instagram reel or TikTok link, get an mp4 that plays on phones too, and get it into Discord in two keystrokes.
 
-I made this because the mp4s I posted in Discord wouldn't play for anyone on mobile. It's a downloader (web page + CLI, runs in Docker) plus a Windows app for keeping memes in folders. Ctrl+C a clip and paste it in Discord, drag it in, or hit Ctrl+Shift+M from anywhere and type its name.
+I made this because the mp4s I posted in Discord wouldn't play for anyone on mobile. It's a downloader (web page + CLI, runs in Docker) plus a Windows app for keeping memes in folders. The app also takes YouTube links and has a small editor for cutting clips out of them. Ctrl+C a clip and paste it in Discord, drag it in, or hit Ctrl+Shift+M from anywhere and type its name.
 
 ## Run it
 

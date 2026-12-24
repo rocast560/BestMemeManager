@@ -18,7 +18,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 :deps
-".venv\Scripts\python.exe" -c "import PySide6, curl_cffi" >nul 2>nul
+".venv\Scripts\python.exe" -c "import PySide6, curl_cffi, yt_dlp" >nul 2>nul
 if errorlevel 1 (
   echo [reelgrab] installing dependencies, this takes a minute ...
   ".venv\Scripts\python.exe" -m pip install -q -e .[archive]

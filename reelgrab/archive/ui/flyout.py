@@ -57,7 +57,7 @@ class Flyout(QWidget):
         full.clicked.connect(self._open_full)
         head.addWidget(full)
 
-        self.link = QLineEdit(placeholderText="Paste an Instagram or TikTok link")
+        self.link = QLineEdit(placeholderText="Paste an Instagram, TikTok or YouTube link")
         self.link.addAction(theme.icon("link", theme.MUTED), QLineEdit.LeadingPosition)
         self.link.returnPressed.connect(self._download)
         self.search = QLineEdit(placeholderText="Search memes")
@@ -192,7 +192,10 @@ class Flyout(QWidget):
             self.ctx.jobs.download(url)
 
     def _dl_done(self, _id: str, rels: list) -> None:
-        self.show_status(f"Saved {len(rels)} to Inbox. It's first under Latest.")
+        if rels and rels[0].startswith(ArchivePaths.YOUTUBE + "/"):
+            self.show_status("Saved to YouTube. Right-click it and pick Edit clip to cut it.")
+        else:
+            self.show_status(f"Saved {len(rels)} to Inbox. It's first under Latest.")
         self.files_changed()
 
     def _open_full(self) -> None:

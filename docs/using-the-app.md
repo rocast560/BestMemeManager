@@ -24,6 +24,33 @@ Drag mp4, jpg, png, webp or gif files from Explorer onto the window. The app cop
 
 Snipmark can send its screen recordings here too. It finds the library through `%APPDATA%\reelgrab\connect.json`, which the app writes each time it starts.
 
+## Cutting a clip out of a video
+
+Paste a YouTube link in the top box. The video downloads in up to 1080p into a YouTube folder, and the editor opens on it when it's done (if you've switched to another app by then, it waits behind an "Edit clip" button instead). A link with a time in it (`?t=79`) opens at that moment. To edit any other video, select it and press E, or right-click it and pick "Edit clip".
+
+1. Drag the two purple handles around the part you want, or play the video and press I where it starts and O where it ends. You can also type the times. Scroll on the timeline to zoom in, Shift+scroll to move along it.
+2. To join several moments, go to the next one and press "Add piece". Pieces play in the order you added them.
+3. "Preview clip" plays what you'll get.
+4. "Save and copy" makes the new clip, shrinks it under the Discord limit if it has to, and copies it. Paste it in Discord with Ctrl+V. "Save" does the same without copying.
+
+The new clip goes in the same folder as the video, or in Inbox if the video came from YouTube. The video itself is never changed. Playlists and live streams that are still running can't be downloaded.
+
+Videos over 3 minutes don't get a shrunk copy ahead of time, since they're mostly there to be cut. Copying one anyway starts making it.
+
+| Key (in the editor) | Does |
+|---|---|
+| Space | play / pause |
+| I, O | start / end the piece at the playhead |
+| P | preview the finished clip |
+| A | add a piece |
+| Left, Right | 1 second back / forward (Shift: 5 seconds) |
+| , and . | one frame back / forward |
+| M | sound on / off in the saved clip |
+| Ctrl+Enter | save and copy |
+| Ctrl+S | save |
+
+If every YouTube link starts failing, YouTube changed something and yt-dlp needs an update: `.venv\Scripts\python -m pip install -U "yt-dlp[default]"`, then restart the app. It also needs Node.js or Deno installed.
+
 ## Getting a clip into Discord
 
 - Select it and press Ctrl+C, then Ctrl+V in Discord. The app puts the file itself on the clipboard, same as copying it in Explorer.
@@ -45,6 +72,7 @@ Every clip gets converted to H.264 video with AAC audio so it plays on phones (I
 | F2 | rename |
 | Del | move to trash |
 | Ctrl+Z | undo the last move, rename or delete |
+| E | cut a clip out of it |
 | Enter | open in your video player (or photo viewer) |
 | Ctrl+F | search |
 | Ctrl+L | jump to the link box |
